@@ -1,0 +1,18 @@
+# Tool Permissions and Settings
+# All tools are disabled by default. Enable explicitly.
+
+browser:
+  enabled: false
+  search_engine: "duckduckgo_html"
+  max_results: 3
+  max_content_chars: 8000
+  timeout_seconds: 15
+  javascript_enabled: false  # static rendering by default
+  allowed_domains: []        # empty = all domains (but logged)
+
+files:
+  enabled: false
+  allowed_dirs: []
+  # Example:
+  # allowed_dirs:
+  #   - "D:\JeanetteCompanion\data"

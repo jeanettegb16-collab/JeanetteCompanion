@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jeanette's Companion</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background: #14161a; color: #e8e6e3;
+         max-width: 720px; margin: 0 auto; padding: 24px 16px; display: flex;
+         flex-direction: column; height: 100vh; box-sizing: border-box; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  #status { font-size: 12px; color: #8a8f98; margin-bottom: 12px; }
+  #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+         padding: 12px; background: #1b1e24; border-radius: 10px; }
+  .msg { max-width: 85%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap;
+         line-height: 1.45; font-size: 14px; }
+  .user { align-self: flex-end; background: #3b5bdb; color: #fff; }
+  .bot  { align-self: flex-start; background: #2a2e37; }
+  .err  { align-self: center; color: #ff8787; font-size: 12px; }
+  form { display: flex; gap: 8px; margin-top: 12px; }
+  input { flex: 1; padding: 12px; border-radius: 10px; border: 1px solid #333845;
+          background: #1b1e24; color: inherit; font-size: 14px; outline: none; }
+  input:focus { border-color: #3b5bdb; }
+  button { padding: 12px 20px; border-radius: 10px; border: none; background: #3b5bdb;
+           color: #fff; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+</style>
+</head>
+<body>
+  <h1>Jeanette's Companion</h1>
+  <div id="status">connecting&hellip;</div>
+  <div id="log"></div>
+  <form id="f">
+    <input id="in" placeholder="Say something&hellip;" autocomplete="off" autofocus>
+    <button id="go">Send</button>
+  </form>
+<script>
+const log = document.getElementById('log');
+const statusEl = document.getElementById('status');
+let token = localStorage.getItem('jc_token') || '';
+let history = [];
+
+function add(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+async function refreshStatus() {
+  try {
+    const h = await (await fetch('/health')).json();
+    statusEl.textContent =
+      `model endpoint ${h.inference_target.replace('http://','')} | key: ${h.key_source}`;
+  } catch { statusEl.textContent = 'server unreachable'; }
+}
+async function send() {
+  if (!token) {
+    token = prompt('UI auth token (from .env -> UI_AUTH_TOKEN):') || '';
+    if (!token) return;
+    localStorage.setItem('jc_token', token);
+  }
+  const inEl = document.getElementById('in');
+  const text = inEl.value.trim();
+  if (!text) return;
+  inEl.value = '';
+  add('user', text);
+  history.push({role: 'user', content: text});
+  document.getElementById('go').disabled = true;
+  try {
+    const r = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Auth-Token': token},
+      body: JSON.stringify({messages: history, max_tokens: 512})
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    const reply = d.choices[0].message.content.trim();
+    add('bot', reply);
+    history.push({role: 'assistant', content: reply});
+  } catch (e) {
+    add('err', 'error: ' + e.message);
+    history.pop();
+  }
+  document.getElementById('go').disabled = false;
+  inEl.focus();
+}
+document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); send(); });
+refreshStatus();
+</script>
+</body>
+</html>

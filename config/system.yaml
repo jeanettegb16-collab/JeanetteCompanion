@@ -1,0 +1,30 @@
+# Jeanette Companion - System Configuration
+
+server:
+  host: "127.0.0.1"
+  port: 8600
+
+inference:
+  mode: explicit  # "explicit" or "discover"
+  explicit:
+    host: "127.0.0.1"
+    port: 53996
+  discover:
+    enabled: false
+    retry_interval_sec: 5
+    max_retries: 3
+
+context:
+  # Conservative defaults. Verify practical limits via incremental testing in M0-B.
+  max_tokens: 32768
+  system_prompt_budget: 4096
+  memory_retrieval_budget: 4096
+  conversation_history_budget: 24576
+
+paths:
+  # Relative paths are resolved against the project root by config.py
+  data: 'data'
+  logs: 'data/logs'
+  backups: 'data/backups'
+  models: 'models'
+  browser_profile: 'browser_profile'

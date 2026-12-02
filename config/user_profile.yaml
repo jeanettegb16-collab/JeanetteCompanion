@@ -1,0 +1,16 @@
+# User Profile
+# ============
+# This file defines what the companion knows about its user.
+#
+# It is intentionally empty. We will design the following BEFORE populating:
+#   - What information is stored and why
+#   - How it is obtained (stated by user? inferred? both?)
+#   - Consent model: does the companion ask before storing, or notify after?
+#   - How the user reviews, edits, or deletes entries
+#   - Distinction between confirmed facts and companion inferences
+#   - What happens to inferences that are never confirmed
+#
+# Do not auto-populate this file. Every entry should be deliberate.
+
+user:
+  name: null

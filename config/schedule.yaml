@@ -1,0 +1,11 @@
+# Autonomy Schedule
+# The companion can initiate contact at configured times.
+# Disabled by default.
+
+enabled: false
+events: []
+  # Example:
+  # - id: morning_checkin
+  #   time: "09:00"
+  #   days: [mon, tue, wed, thu, fri, sat, sun]
+  #   prompt: "Morning check-in. Ask how she slept. Keep it short and warm."

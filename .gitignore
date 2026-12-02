@@ -1,0 +1,38 @@
+# Environment and credentials
+.env
+.env*
+!.env.example
+*_token*
+*secret*
+*credential*
+
+# Python
+venv/
+__pycache__/
+*.py[cod]
+
+# Databases and runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Logs and backups
+data/logs/*
+!data/logs/.gitkeep
+data/backups/*
+!data/backups/.gitkeep
+
+# Browser data
+browser_profile/*
+!browser_profile/.gitkeep
+
+# Model weights
+models/*
+!models/.gitkeep
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
