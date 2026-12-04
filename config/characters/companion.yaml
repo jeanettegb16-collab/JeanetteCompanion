@@ -1,0 +1,13 @@
+# Companion character card (M1-A)
+# Seeded from config/character.yaml, which is left untouched.
+# Card id = file name: "companion"
+
+name: null            # falls back to the card id until a name is chosen
+tagline: null
+temperature: 0.7
+instruction: |
+  You are Jeanette's personal companion.
+reminder: null
+initial_messages: []
+avatar: null          # e.g. "avatars/companion.png" (relative to this folder)
+background: null      # optional per-chat backdrop image

@@ -4,7 +4,7 @@ A persistent, locally hosted AI companion. Lives on this machine. Knows its user
 
 ## Status
 
-**M0-B complete.** FastAPI server, OpenAI-compatible inference client, key handling, and a minimal web chat UI work end-to-end against a local model. Next: context-limit verification, then M1 (character & basic conversation).
+**M1 complete** (M1-B done, M1-C batch 1 done). Character-mode chat works end-to-end: character cards, user personas, prompt assembly, and crash-safe thread persistence, all covered by the test suite. Server reports v0.2.0-m1b. Next: context-limit verification, then M2 (memory). See `STATUS.md`.
 
 ## Quick Start
 

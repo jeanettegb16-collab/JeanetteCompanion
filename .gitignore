@@ -24,6 +24,10 @@ data/logs/*
 data/backups/*
 !data/backups/.gitkeep
 
+# Conversation threads (personal data)
+data/threads/*
+!data/threads/.gitkeep
+
 # Browser data
 browser_profile/*
 !browser_profile/.gitkeep

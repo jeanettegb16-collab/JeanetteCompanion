@@ -1,10 +1,19 @@
 """
-FastAPI server for Jeanette's Companion (M0-B).
+FastAPI application factory for Jeanette's Companion (M1-B).
 
-Endpoints:
-  GET  /health                 - liveness + config summary (no secrets)
-  GET  /api/inference/models   - list models on the inference endpoint
-  POST /api/chat               - one chat completion round-trip
+Thin by design: builds the inference client, registers the routers,
+keeps /health and the static UI mount. All endpoint logic lives in
+companion/routers/ - this file owns no routes except /health.
+
+Endpoints (routers):
+  POST /api/chat                 - raw passthrough OR character mode (routers/chat.py)
+  GET  /api/inference/models     - list models on the inference endpoint
+  GET  /api/characters[/{id}[/media]]   (routers/characters.py)
+  GET  /api/personas[/{id}]              (routers/personas.py)
+  GET  /api/threads[/{id}[/messages]]    (routers/threads.py)
+  GET/PUT /api/settings/system-prompt, backups, restore;
+  PUT /api/characters/{id}, /api/personas/{id}; POST /api/prompt/preview
+       (routers/settings.py)
 
 Protected endpoints require header X-Auth-Token == UI_AUTH_TOKEN from .env.
 """
@@ -16,24 +25,22 @@ from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
-from companion.config import load_config
+from companion.config import load_config, get_project_root
 from companion.core.inference import InferenceClient, InferenceError
+from companion.routers.chat import create_chat_router
+from companion.routers.characters import create_characters_router
+from companion.routers.common import make_auth_dependency as make_check
+from companion.routers.personas import create_personas_router
+from companion.routers.settings import create_settings_router
+from companion.routers.threads import create_threads_router
 
 log = logging.getLogger("companion.server")
 
 
-class ChatRequest(BaseModel):
-    messages: list
-    model: Optional[str] = None
-    max_tokens: int = 512
-    temperature: float = 0.7
-
-
-def create_app(config: Optional[dict] = None) -> FastAPI:
+def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     config = config or load_config()
-    client = InferenceClient(config)
+    client = client or InferenceClient(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -44,17 +51,20 @@ def create_app(config: Optional[dict] = None) -> FastAPI:
             client.base_url,
             client.key_source,
         )
+        if not config["env"]["ui_auth_token"]:
+            log.warning("UI_AUTH_TOKEN is empty in .env - API endpoints are UNPROTECTED")
         yield
 
-    app = FastAPI(title="Jeanette's Companion", version="0.1.0-m0b", lifespan=lifespan)
+    app = FastAPI(title="Jeanette's Companion", version="0.2.0-m1b", lifespan=lifespan)
 
-    def _check_token(x_auth_token: Optional[str]) -> None:
-        expected = config["env"]["ui_auth_token"]
-        if not expected:
-            log.warning("UI_AUTH_TOKEN is empty in .env - endpoints are UNPROTECTED")
-            return
-        if x_auth_token != expected:
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Auth-Token")
+    _token_check = make_check(config["env"]["ui_auth_token"])
+
+    # Routers (registered before the static mount so they always win)
+    app.include_router(create_chat_router(config, client))
+    app.include_router(create_characters_router(config))
+    app.include_router(create_personas_router(config))
+    app.include_router(create_settings_router(config))
+    app.include_router(create_threads_router(config))
 
     @app.get("/health")
     def health():
@@ -69,27 +79,13 @@ def create_app(config: Optional[dict] = None) -> FastAPI:
 
     @app.get("/api/inference/models")
     def models(x_auth_token: Optional[str] = Header(default=None)):
-        _check_token(x_auth_token)
+        _token_check(x_auth_token)
         try:
             return {"models": client.models()}
         except InferenceError as e:
             raise HTTPException(status_code=502, detail=str(e))
 
-    @app.post("/api/chat")
-    def chat(req: ChatRequest, x_auth_token: Optional[str] = Header(default=None)):
-        _check_token(x_auth_token)
-        try:
-            return client.chat(
-                req.messages,
-                model=req.model,
-                max_tokens=req.max_tokens,
-                temperature=req.temperature,
-            )
-        except InferenceError as e:
-            raise HTTPException(status_code=502, detail=str(e))
-
     # Static UI (last, so it never shadows the API routes above)
-    from companion.config import get_project_root
     ui_dir = os.path.join(get_project_root(), "ui")
     if os.path.isdir(ui_dir):
         app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")

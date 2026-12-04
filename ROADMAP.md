@@ -5,8 +5,8 @@
 | ID | Name | Status | Notes |
 |----|------|--------|-------|
 | M0-A | Foundation: structure, git, config, docs, venv | **Done** | completed 2026-12-01 |
-| M0-B | Server + Inference: FastAPI, inference client, context test | **In Progress** | server + client done; context test pending |
-| M1 | Character & Basic Conversation | Pending | |
+| M0-B | Server + Inference: FastAPI, inference client, context test | **Done (context test pending)** | server + client done; incremental context test still open |
+| M1 | Character & Basic Conversation | **Done** | M1-A core + M1-B routers + M1-C batch 1 (settings editing); 2026-12-04 |
 | M2 | Memory System | Pending | |
 | M3 | Voice (STT + TTS) | Pending | |
 | M4 | Browser & Tools | Pending | |
