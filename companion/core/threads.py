@@ -47,6 +47,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from companion.config import get_project_root
+from companion.core.paths import contained_path, is_file_component
 
 META_VERSION = 1
 _MSG_ROLES = ("user", "assistant")
@@ -81,13 +82,24 @@ def _now() -> str:
 
 
 def _thread_path(threads_dir: str, thread_id: str) -> str:
-    if not _THREAD_ID_RE.fullmatch(thread_id):
+    if not _THREAD_ID_RE.fullmatch(thread_id) or not is_file_component(thread_id):
         raise ThreadError(f"invalid thread id {thread_id!r}")
-    return os.path.join(threads_dir, thread_id + ".jsonl")
+    name = thread_id + ".jsonl"
+    try:
+        contained_path(threads_dir, name)
+    except ValueError:
+        raise ThreadError("invalid thread path") from None
+    return os.path.join(threads_dir, name)
 
 
 def _write_atomic(path: str, lines: list) -> None:
     tmp = path + ".tmp"
+    try:
+        contained_path(os.path.dirname(path), os.path.basename(tmp))
+        if os.path.islink(tmp):
+            raise ValueError("thread temporary file is a link")
+    except ValueError:
+        raise ThreadError("invalid thread temporary path") from None
     payload = "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(payload)

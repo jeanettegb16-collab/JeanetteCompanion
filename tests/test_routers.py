@@ -103,6 +103,28 @@ def test_auth_required():
         shutil.rmtree(tmp)
 
 
+def test_auth_fails_closed_without_configured_token():
+    from companion.server import create_app
+
+    protected = [("GET", "/api/characters", None), ("GET", "/api/personas", None),
+                 ("GET", "/api/threads", None), ("GET", "/api/inference/models", None),
+                 ("GET", "/api/settings/backups", None),
+                 ("POST", "/api/chat", {"messages": []}),
+                 ("PUT", "/api/settings/system-prompt", {"content": "synthetic"})]
+    for token_config in ({}, {"ui_auth_token": None}, {"ui_auth_token": ""},
+                         {"ui_auth_token": "  \t"}):
+        config = {"env": {"host": "127.0.0.1", "port": 8600, **token_config},
+                  "inference": {"mode": "explicit"}}
+        fake = FakeClient()
+        with TestClient(create_app(config, client=fake)) as client:
+            for headers in ({}, {"X-Auth-Token": "wrong"}):
+                for method, path, body in protected:
+                    assert client.request(method, path, json=body, headers=headers).status_code == 401
+            assert client.get("/").status_code == 200
+            assert client.get("/health").status_code == 200
+        assert fake.calls == []
+
+
 def test_characters_list_and_detail():
     tmp = tempfile.mkdtemp()
     try:
@@ -323,6 +345,7 @@ def main():
     print("M1-B router tests (batch 1+2)")
     print("-" * 40)
     check("auth required on all /api routes", test_auth_required)
+    check("missing and blank auth deny protected reads and writes", test_auth_fails_closed_without_configured_token)
     check("characters list + detail + errors", test_characters_list_and_detail)
     check("character media serving", test_character_media)
     check("personas list + detail", test_personas_list_and_detail)

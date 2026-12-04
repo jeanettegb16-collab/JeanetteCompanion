@@ -437,6 +437,73 @@ def test_empty_system_and_absent_optionals():
         f"whitespace system prompt must be skipped: {msgs2[0]['content'][:40]!r}"
 
 
+def test_config_and_thread_path_containment():
+    from pathlib import Path
+    from unittest.mock import patch
+    from companion.core import characters as C, personas as P, prompt as PR, threads as T
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        inside = base / "inside"
+        inside.mkdir()
+        outside = base / "outside.yaml"
+        outside.write_text("instruction: synthetic\nname: Synthetic\n", encoding="utf-8")
+        (inside / "caf\u00e9 local.yaml").write_bytes(outside.read_bytes())
+        for load, error in ((C.load_card, C.CardError), (P.load_persona, P.PersonaError)):
+            assert load("caf\u00e9 local", str(inside)).name == "Synthetic"
+            for name in ("../outside", r"..\outside", str(outside.with_suffix("")),
+                         "C:outside", "NUL", "file:stream", "name.", "name "):
+                try:
+                    load(name, str(inside))
+                except error:
+                    pass
+                else:
+                    raise AssertionError("invalid ID was accepted")
+        card = C.load_card("caf\u00e9 local", str(inside))
+        persona = P.load_persona("caf\u00e9 local", str(inside))
+        T.create_thread(card, persona, threads_dir=str(base), thread_id="external")
+        for name in ("../external", "NUL", "external.", "C:external"):
+            try:
+                T._thread_path(str(inside), name)
+            except T.ThreadError:
+                pass
+            else:
+                raise AssertionError("invalid thread ID was accepted")
+
+        try:
+            (inside / "linked.yaml").symlink_to(outside)
+            (inside / "linked.jsonl").symlink_to(base / "external.jsonl")
+            (inside / "local.jsonl.tmp").symlink_to(outside)
+        except OSError:  # Windows may not permit symlinks for this account
+            return
+        for load, discover, error in ((C.load_card, C.discover_cards, C.CardError),
+                                      (P.load_persona, P.discover_personas, P.PersonaError)):
+            assert [item.id for item in discover(str(inside))[0]] == ["caf\u00e9 local"]
+            try:
+                load("linked", str(inside))
+            except error:
+                pass
+            else:
+                raise AssertionError("escaping config link was read")
+        with patch.object(PR, "DEFAULT_SYSTEM_PROMPT_PATH", str(inside / "linked.yaml")):
+            try:
+                PR.load_system_prompt()
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("escaping prompt link was read")
+        before = outside.read_bytes()
+        for operation in (lambda: T.get_thread("linked", str(inside)),
+                          lambda: T.create_thread(card, persona, threads_dir=str(inside), thread_id="local")):
+            try:
+                operation()
+            except T.ThreadError:
+                pass
+            else:
+                raise AssertionError("escaping thread path was used")
+        assert outside.read_bytes() == before
+
+
 def main():
     print("M1-A core tests")
     print("-" * 40)
@@ -451,6 +518,7 @@ def main():
     check("thread lifecycle + required metadata", test_thread_lifecycle_and_metadata)
     check("snapshots survive source edits and deletion", test_thread_snapshot_independence)
     check("corrupt threads raise and stay untouched", test_corrupt_thread_never_touched)
+    check("config and thread paths stay under their roots", test_config_and_thread_path_containment)
     check("media path containment (traversal/abs/symlink)", test_media_path_containment)
     check("create_thread rejects duplicate id", test_create_thread_collision_rejected)
     check("invalid thread ids rejected", test_invalid_thread_ids)

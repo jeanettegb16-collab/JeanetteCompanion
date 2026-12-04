@@ -84,7 +84,7 @@ def _new_turns(messages: list) -> list:
 
 def create_chat_router(config: dict, client, cards_dir=None,
                        personas_dir=None, threads_dir=None) -> APIRouter:
-    auth = make_auth_dependency(config["env"]["ui_auth_token"])
+    auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["chat"], dependencies=[Depends(auth)])
     history_budget = config.get("context", {}).get("conversation_history_budget")
 

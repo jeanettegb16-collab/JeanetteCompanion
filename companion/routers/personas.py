@@ -22,7 +22,7 @@ def _view(persona: P.Persona) -> dict:
 
 
 def create_personas_router(config: dict, personas_dir=None) -> APIRouter:
-    auth = make_auth_dependency(config["env"]["ui_auth_token"])
+    auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["personas"], dependencies=[Depends(auth)])
 
     def _load(persona_id: str) -> P.Persona:

@@ -45,6 +45,7 @@ import os
 from typing import TYPE_CHECKING, Optional
 
 from companion.config import get_project_root
+from companion.core.paths import contained_path
 
 if TYPE_CHECKING:  # pragma: no cover - hints only
     from companion.core.characters import CharacterCard
@@ -64,7 +65,12 @@ DEFAULT_SYSTEM_PROMPT_PATH = os.path.join(
 
 
 def load_system_prompt(path: Optional[str] = None) -> str:
-    path = path or DEFAULT_SYSTEM_PROMPT_PATH
+    if not path:
+        root, name = os.path.split(DEFAULT_SYSTEM_PROMPT_PATH)
+        try:
+            path = contained_path(root, name)
+        except ValueError:
+            raise FileNotFoundError("system prompt is outside its allowed directory") from None
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
 

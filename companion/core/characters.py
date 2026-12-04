@@ -36,6 +36,7 @@ from typing import Optional
 import yaml
 
 from companion.config import get_project_root
+from companion.core.paths import contained_path, is_file_component
 
 
 class CardError(ValueError):
@@ -74,11 +75,9 @@ class CharacterCard:
         rel = self.avatar if kind == "avatar" else self.background
         if not rel:
             return None
-        if os.path.isabs(rel):
-            return None
-        base = os.path.realpath(self.directory or default_cards_dir())
-        path = os.path.realpath(os.path.join(base, rel))
-        if path != base and not path.startswith(base + os.sep):
+        try:
+            path = contained_path(self.directory or default_cards_dir(), rel)
+        except ValueError:
             return None
         return path if os.path.isfile(path) else None
 
@@ -140,7 +139,7 @@ def _validate(card_id: str, data) -> dict:
     }
 
 
-def _read_card(path: str, card_id: str) -> CharacterCard:
+def _read_card(path: str, card_id: str, directory: str) -> CharacterCard:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
@@ -151,15 +150,20 @@ def _read_card(path: str, card_id: str) -> CharacterCard:
     if data is None:  # empty or comment-only file
         data = {}
     fields = _validate(card_id, data)
-    return CharacterCard(id=card_id, directory=os.path.dirname(path), raw=data or {}, **fields)
+    return CharacterCard(id=card_id, directory=directory, raw=data or {}, **fields)
 
 
 def load_card(card_id: str, directory: Optional[str] = None) -> CharacterCard:
     directory = directory or default_cards_dir()
+    if not is_file_component(card_id):
+        raise CardError("invalid card id")
     for ext in (".yaml", ".yml"):
-        path = os.path.join(directory, card_id + ext)
+        try:
+            path = contained_path(directory, card_id + ext)
+        except ValueError:
+            raise CardError("invalid card path") from None
         if os.path.isfile(path):
-            return _read_card(path, card_id)
+            return _read_card(path, card_id, directory)
     raise CardError(f"card {card_id!r} not found in {directory}")
 
 
@@ -174,7 +178,11 @@ def discover_cards(directory: Optional[str] = None):
             continue
         card_id = os.path.splitext(name)[0]
         try:
-            cards.append(_read_card(os.path.join(directory, name), card_id))
-        except CardError as e:
+            if not is_file_component(card_id):
+                raise ValueError("invalid card id")
+            path = contained_path(directory, name)
+            if os.path.isfile(path):
+                cards.append(_read_card(path, card_id, directory))
+        except ValueError as e:
             errors.append(f"{name}: {e}")
     return cards, errors

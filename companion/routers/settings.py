@@ -77,28 +77,33 @@ def _resolve_persona(persona_id: Optional[str], personas_dir):
         return _NO_PERSONA
 
 
-def _card_file_path(card: C.CharacterCard, cards_dir=None) -> str:
-    d = card.directory or (cards_dir or C.default_cards_dir())
+def _yaml_write_path(root: str, file_id: str) -> str:
     for ext in (".yaml", ".yml"):
-        p = os.path.join(d, card.id + ext)
-        if os.path.isfile(p):
-            return p
-    raise HTTPException(status_code=500, detail=f"card file for {card.id!r} not found on disk")
+        path = S.checked_file(root, file_id + ext, write=True)
+        if os.path.isfile(path):
+            return path
+    raise S.SettingsError("settings file no longer exists")
 
 
 def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
                            backups_dir=None, system_prompt_path=None) -> APIRouter:
-    auth = make_auth_dependency(config["env"]["ui_auth_token"])
+    auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["settings"], dependencies=[Depends(auth)])
     sp_path = system_prompt_path or PR.DEFAULT_SYSTEM_PROMPT_PATH
+    sp_dir, sp_name = os.path.split(sp_path)
+
+    def load_prompt():
+        try:
+            return PR.load_system_prompt(S.checked_file(sp_dir, sp_name))
+        except (S.SettingsError, FileNotFoundError):
+            raise HTTPException(status_code=404, detail="system prompt file not found") from None
+        except (OSError, UnicodeDecodeError):
+            raise HTTPException(status_code=500, detail="could not read system prompt") from None
 
     # ------------------------------------------------------------- system prompt
     @router.get("/settings/system-prompt")
     def get_system_prompt():
-        try:
-            return {"content": PR.load_system_prompt(sp_path)}
-        except FileNotFoundError:
-            raise HTTPException(status_code=404, detail="system prompt file not found")
+        return {"content": load_prompt()}
 
     @router.put("/settings/system-prompt")
     def put_system_prompt(body: SystemPromptIn):
@@ -107,79 +112,69 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
         backup = None
         try:
             S.validate_size(body.content, S.MAX_SYSTEM_PROMPT_BYTES, "system prompt")
-            if os.path.isfile(sp_path):
-                backup = S.backup_file(sp_path, backups_dir)
-            S.atomic_write_text(sp_path, body.content)
+            with S.SETTINGS_LOCK:
+                path = S.checked_file(sp_dir, sp_name, write=True)
+                if os.path.isfile(path):
+                    backup = S.backup_file(path, backups_dir, kind="system")
+                S.atomic_write_text(path, body.content)
         except S.SettingsError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        except OSError as e:
-            raise HTTPException(status_code=500, detail=f"write failed ({e.__class__.__name__})")
+        except OSError:
+            raise HTTPException(status_code=500, detail="settings write failed") from None
         return {"ok": True, "backup": backup}
 
     # ------------------------------------------------------------- characters
     @router.put("/characters/{card_id}")
     def put_character(card_id: str, body: CharacterEdit):
         try:
-            card = C.load_card(card_id, cards_dir)
-        except C.CardError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-        merged = dict(card.raw)
-        for field in ("name", "instruction", "tagline", "reminder"):
-            value = getattr(body, field)
-            if value is not None:
-                merged[field] = value
-        try:
-            C._validate(card_id, merged)  # existing validator: API cannot break the card
-        except C.CardError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        path = _card_file_path(card, cards_dir)
-        text = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False,
-                              default_flow_style=False)
-        try:
-            S.validate_size(text, S.MAX_YAML_DOC_BYTES, "character card")
-            backup = S.backup_file(path, backups_dir)
-            S.atomic_write_text(path, text)
-        except S.SettingsError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except OSError as e:
-            raise HTTPException(status_code=500, detail=f"write failed ({e.__class__.__name__})")
+            with S.SETTINGS_LOCK:
+                try:
+                    current = C.load_card(card_id, cards_dir)
+                except C.CardError as e:
+                    raise HTTPException(status_code=404, detail=str(e)) from None
+                path = _yaml_write_path(current.directory, current.id)
+                merged = dict(current.raw)
+                for field in ("name", "instruction", "tagline", "reminder"):
+                    value = getattr(body, field)
+                    if value is not None:
+                        merged[field] = value
+                C._validate(current.id, merged)
+                text = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False,
+                                      default_flow_style=False)
+                S.validate_size(text, S.MAX_YAML_DOC_BYTES, "character card")
+                backup = S.backup_file(path, backups_dir, kind="character")
+                S.atomic_write_text(path, text)
+        except (S.SettingsError, C.CardError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except OSError:
+            raise HTTPException(status_code=500, detail="settings write failed") from None
         return {"ok": True, "backup": backup}
 
     # ------------------------------------------------------------- personas
     @router.put("/personas/{persona_id}")
     def put_persona(persona_id: str, body: PersonaEdit):
         try:
-            persona = P.load_persona(persona_id, personas_dir)
-        except P.PersonaError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-        merged = dict(persona.raw)
-        for field in ("name", "description"):
-            value = getattr(body, field)
-            if value is not None:
-                merged[field] = value
-        try:
-            P._validate(persona_id, merged)
-        except P.PersonaError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        d = persona.directory or (personas_dir or P.default_personas_dir())
-        path = None
-        for ext in (".yaml", ".yml"):
-            p = os.path.join(d, persona_id + ext)
-            if os.path.isfile(p):
-                path = p
-                break
-        if path is None:
-            raise HTTPException(status_code=500, detail=f"persona file for {persona_id!r} not found")
-        text = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False,
-                              default_flow_style=False)
-        try:
-            S.validate_size(text, S.MAX_YAML_DOC_BYTES, "persona")
-            backup = S.backup_file(path, backups_dir)
-            S.atomic_write_text(path, text)
-        except S.SettingsError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except OSError as e:
-            raise HTTPException(status_code=500, detail=f"write failed ({e.__class__.__name__})")
+            with S.SETTINGS_LOCK:
+                try:
+                    current = P.load_persona(persona_id, personas_dir)
+                except P.PersonaError as e:
+                    raise HTTPException(status_code=404, detail=str(e)) from None
+                path = _yaml_write_path(current.directory, current.id)
+                merged = dict(current.raw)
+                for field in ("name", "description"):
+                    value = getattr(body, field)
+                    if value is not None:
+                        merged[field] = value
+                P._validate(current.id, merged)
+                text = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False,
+                                      default_flow_style=False)
+                S.validate_size(text, S.MAX_YAML_DOC_BYTES, "persona")
+                backup = S.backup_file(path, backups_dir, kind="persona")
+                S.atomic_write_text(path, text)
+        except (S.SettingsError, P.PersonaError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except OSError:
+            raise HTTPException(status_code=500, detail="settings write failed") from None
         return {"ok": True, "backup": backup}
 
     # ------------------------------------------------------------- prompt preview
@@ -193,7 +188,7 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
             persona = _resolve_persona(body.persona_id, personas_dir)
         except P.PersonaError as e:
             raise HTTPException(status_code=404, detail=str(e))
-        system_prompt = PR.load_system_prompt(sp_path)
+        system_prompt = load_prompt()
         layers = PR.build_system_layers(system_prompt, card, persona)
         assembled = PR.assemble_messages(system_prompt, card, persona, [],
                                          include_initial=True)
@@ -202,18 +197,22 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
     # ------------------------------------------------------------- backups / restore
     @router.get("/settings/backups")
     def list_backups():
-        return {"backups": S.list_backups(backups_dir)}
+        try:
+            return {"backups": S.list_backups(backups_dir)}
+        except OSError:
+            raise HTTPException(status_code=500, detail="could not list backups") from None
 
     @router.post("/settings/restore")
     def restore(body: RestoreIn):
-        search_dirs = [os.path.dirname(sp_path),
-                       cards_dir or C.default_cards_dir(),
-                       personas_dir or P.default_personas_dir()]
         try:
-            result = S.restore_backup(body.backup, backups_dir, search_dirs=search_dirs)
+            result = S.restore_backup(body.backup, backups_dir, system_prompt_path=sp_path,
+                                      cards_dir=cards_dir, personas_dir=personas_dir)
+        except S.BackupNotFound as e:
+            raise HTTPException(status_code=404, detail=str(e)) from None
         except S.SettingsError as e:
-            status = 404 if "not found" in str(e) else 400
-            raise HTTPException(status_code=status, detail=str(e))
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        except OSError:
+            raise HTTPException(status_code=500, detail="settings restore failed") from None
         return {"ok": True, **result}
 
     return router

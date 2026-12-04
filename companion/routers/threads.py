@@ -37,7 +37,7 @@ def _raise(e: T.ThreadError) -> None:
 
 
 def create_threads_router(config: dict, threads_dir=None) -> APIRouter:
-    auth = make_auth_dependency(config["env"]["ui_auth_token"])
+    auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["threads"], dependencies=[Depends(auth)])
 
     @router.get("/threads")

@@ -301,6 +301,143 @@ def test_model_metadata_recorded():
         shutil.rmtree(tmp)
 
 
+def test_typed_backups_and_ambiguous_legacy_restore():
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c, d, _ = make_env(tmp)
+        card = Path(d["cards"]) / "aria.yaml"
+        persona = Path(d["personas"]) / card.name
+        persona.write_text("name: Original persona\n", encoding="utf-8")
+        old_card, old_persona = card.read_bytes(), persona.read_bytes()
+        card_backup = c.put("/api/characters/aria", headers=H,
+                            json={"name": "New card"}).json()["backup"]
+        persona_backup = c.put("/api/personas/aria", headers=H,
+                               json={"name": "New persona"}).json()["backup"]
+        assert card_backup != persona_backup
+        backups = Path(d["backups"])
+        legacy = backups / "aria_20000101T000000Z.yaml"
+        legacy.write_bytes(old_card)
+        changed_card, changed_persona = card.read_bytes(), persona.read_bytes()
+
+        def restore(name):
+            return c.post("/api/settings/restore", headers=H, json={"backup": name})
+
+        r = restore(legacy.name)
+        assert r.status_code == 400 and "ambiguous" in r.json()["detail"]
+        assert card.read_bytes() == changed_card and persona.read_bytes() == changed_persona
+        assert len(list(backups.iterdir())) == 3
+        r = restore(persona_backup)
+        assert r.status_code == 200 and persona.read_bytes() == old_persona
+        assert card.read_bytes() == changed_card
+        assert restore(r.json()["previous_backup"]).status_code == 200
+        assert persona.read_bytes() == changed_persona
+        assert restore(card_backup).status_code == 200 and card.read_bytes() == old_card
+        assert legacy.read_bytes() == old_card
+
+        unique = backups / "jeanette_20000101T000000Z.yaml"
+        unique.write_text("name: Legacy persona\n", encoding="utf-8")
+        assert restore(unique.name).status_code == 200
+        assert P.load_persona("jeanette", d["personas"]).name == "Legacy persona"
+
+
+def test_rejected_restores_do_not_change_targets_or_create_backups():
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c, d, _ = make_env(tmp)
+        card = Path(d["cards"]) / "aria.yaml"
+        persona = Path(d["personas"]) / "jeanette.yaml"
+        prompt = Path(d["sp"])
+        unrelated = prompt.with_name("system.yaml")
+        unrelated.write_bytes(b"untouched: true")
+        original = {p: p.read_bytes() for p in (card, persona, prompt, unrelated)}
+        backups = Path(d["backups"])
+        for filename, data in (
+            ("aria_20000101T000000Z.yaml", b"name: missing instruction"),
+            ("aria_20000101T000000Z-2.yaml", b"invalid: ["),
+            ("aria_20000101T000000Z-3.yaml", b"instruction: " + b"x" * (16 * 1024)),
+            ("jeanette_20000101T000000Z.yaml", b"description: [invalid]"),
+            ("system_prompt_20000101T000000Z.md", b" " * (32 * 1024 + 1)),
+            ("system_prompt_20000101T000000Z-2.md", b"  "),
+            ("system.yaml_20000101T000000Z", b"overwrite: true"),
+            ("system_20000101T000000Z.yaml", b"overwrite: true"),
+        ):
+            (backups / filename).write_bytes(data)
+        outside = Path(tmp) / "system_prompt_20000101T000000Z-3.md"
+        outside.write_bytes(b"do not restore")
+        try:
+            (backups / outside.name).symlink_to(outside)
+        except OSError:
+            pass  # Windows may not permit symlinks for this account
+        names_before = set(backups.iterdir())
+        unsafe = ("../" + outside.name, "..\\" + outside.name, str(outside),
+                  "C:" + outside.name, outside.name + ":stream")
+        for name in (*[p.name for p in names_before], *unsafe):
+            r = c.post("/api/settings/restore", headers=H, json={"backup": name})
+            assert r.status_code == 400, name
+        assert set(backups.iterdir()) == names_before
+        assert all(p.read_bytes() == contents for p, contents in original.items())
+        assert outside.read_bytes() == b"do not restore"
+        listing = c.get("/api/settings/backups", headers=H).json()["backups"]
+        assert outside.name not in {item["name"] for item in listing}
+
+
+def test_settings_reject_escaping_targets():
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c, d, _ = make_env(tmp)
+        prompt = Path(d["sp"])
+        outside = prompt.parent / "outside"
+        outside.mkdir()
+        outside_card = outside / "external.yaml"
+        outside_card.write_text("instruction: Synthetic outside card\n", encoding="utf-8")
+        card_link = Path(d["cards"]) / "external.yaml"
+        try:
+            card_link.symlink_to(outside_card)
+        except OSError:
+            return  # Windows may not permit symlinks for this account
+        assert c.put("/api/characters/external", headers=H,
+                     json={"name": "Should not write"}).status_code == 404
+        assert outside_card.read_text(encoding="utf-8") == "instruction: Synthetic outside card\n"
+        assert card_link.is_symlink()
+        assert not list(Path(d["backups"]).iterdir())
+
+
+def test_concurrent_edits_preserve_both_fields_and_the_backup_chain():
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Barrier
+    from unittest.mock import patch
+    from companion.core import settings as S
+    import yaml
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c, d, _ = make_env(tmp)
+        path = Path(d["cards"]) / "aria.yaml"
+        before = path.read_bytes()
+        barrier = Barrier(2)
+
+        def update(body):
+            barrier.wait(timeout=5)
+            return c.put("/api/characters/aria", headers=H, json=body)
+
+        with patch.object(S.time, "strftime", return_value="20000101T000000Z"):
+            with ThreadPoolExecutor(2) as pool:
+                replies = list(pool.map(update, ({"name": "Revised name"},
+                                                 {"instruction": "Revised instruction"})))
+        assert all(r.status_code == 200 for r in replies)
+        changed = C.load_card("aria", d["cards"])
+        assert (changed.name, changed.instruction) == ("Revised name", "Revised instruction")
+        names = [r.json()["backup"] for r in replies]
+        assert len(set(names)) == 2
+        history = [p.read_bytes() for p in (Path(d["backups"]) / n for n in names)]
+        assert before in history
+        intermediate = yaml.safe_load(next(data for data in history if data != before))
+        assert (intermediate["name"] == changed.name) != (intermediate["instruction"] == changed.instruction)
+
+
 if __name__ == "__main__":
     print("M1-C batch 1 settings tests")
     print("----------------------------------------")
@@ -309,6 +446,10 @@ if __name__ == "__main__":
     check("invalid system prompt leaves file intact", test_system_prompt_invalid_leaves_file_intact)
     check("backups never overwritten", test_backups_never_overwritten)
     check("restore works and is itself reversible", test_restore_is_reversible)
+    check("typed restores disambiguate targets and preserve legacy backups", test_typed_backups_and_ambiguous_legacy_restore)
+    check("unsafe restore targets and invalid backups change no files", test_rejected_restores_do_not_change_targets_or_create_backups)
+    check("settings edits cannot write through escaping targets", test_settings_reject_escaping_targets)
+    check("concurrent settings edits preserve fields and backup chain", test_concurrent_edits_preserve_both_fields_and_the_backup_chain)
     check("partial character edit preserves other fields", test_character_partial_edit_preserves_other_fields)
     check("invalid character edit rejected, file intact", test_character_invalid_edit_rejected_intact)
     check("persona edit + unknown persona 404", test_persona_edit)

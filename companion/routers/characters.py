@@ -42,7 +42,7 @@ def _detail(card: C.CharacterCard) -> dict:
 
 
 def create_characters_router(config: dict, cards_dir=None) -> APIRouter:
-    auth = make_auth_dependency(config["env"]["ui_auth_token"])
+    auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["characters"], dependencies=[Depends(auth)])
 
     def _load(card_id: str) -> C.CharacterCard:

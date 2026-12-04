@@ -41,6 +41,7 @@ log = logging.getLogger("companion.server")
 def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     config = config or load_config()
     client = client or InferenceClient(config)
+    token = config.get("env", {}).get("ui_auth_token") or ""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -51,13 +52,13 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
             client.base_url,
             client.key_source,
         )
-        if not config["env"]["ui_auth_token"]:
-            log.warning("UI_AUTH_TOKEN is empty in .env - API endpoints are UNPROTECTED")
+        if not token.strip():
+            log.warning("UI_AUTH_TOKEN is missing or blank - protected API requests will be denied")
         yield
 
     app = FastAPI(title="Jeanette's Companion", version="0.2.0-m1b", lifespan=lifespan)
 
-    _token_check = make_check(config["env"]["ui_auth_token"])
+    _token_check = make_check(token)
 
     # Routers (registered before the static mount so they always win)
     app.include_router(create_chat_router(config, client))
