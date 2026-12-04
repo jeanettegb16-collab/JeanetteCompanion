@@ -9,10 +9,24 @@ Layout: data/threads/<thread_id>.jsonl
     rest   : {"type": "msg", "role": "user"|"assistant", "content": ..., "ts": ...}
 
 Safety rules:
-    - Every write rewrites the whole file to a temporary file in the same
-      directory and atomically replaces it (tmp + os.replace). A thread
-      file is therefore either the old complete version or the new
-      complete version - never a partial write. No database involved.
+    - Every write flushes and fsyncs a new temporary file in the same
+      directory before atomically replacing the committed JSONL. If a
+      process stops before replacement, only the previous JSONL is read;
+      abandoned temporary files are never promoted or removed by the app.
+    - Mutations are serialized by a process-wide registry of reentrant
+      per-thread gates (thread_mutating): one threading.RLock per canonical
+      thread path, reference-counted so the entry outlives every entrant
+      (holder AND waiters). The key is os.path.normcase(os.path.realpath())
+      so aliases, separators, case and root spellings reach the SAME gate.
+      It covers both the create check+write and the append read-modify-write.
+      A whole chat turn - history read, user turns, inference and assistant
+      save - holds that same gate, so overlapping turns get ThreadBusyError
+      instead of interleaved writes. Single process only; no cross-process
+      locking.
+    - Reads never wait for a generation: they take a separate, short I/O
+      lock that covers only reading the file and replacing it. That keeps
+      GETs available mid-turn and stops Windows from failing an
+      os.replace over an open read handle.
     - Files are fully validated BEFORE any write. Corrupt or unreadable
       files raise CorruptThreadError and are left byte-for-byte untouched;
       they are never silently overwritten (replacement only happens after
@@ -20,12 +34,22 @@ Safety rules:
 
 Public interface:
     default_threads_dir() -> str
+    new_thread_id() -> str
+    thread_mutating(thread_id, threads_dir=None, blocking=True)
     create_thread(character, persona, model=None, threads_dir=None) -> Thread
     get_thread(thread_id, threads_dir=None) -> Thread
     append_message(thread_id, role, content, model=None, threads_dir=None) -> Thread
     list_threads(threads_dir=None) -> list[dict]
         Metadata only (snapshots excluded). Corrupt threads appear with
         ok=False and an error string instead of being hidden.
+
+Typed errors:
+    ThreadError          - base class, message is safe to display
+    ThreadNotFound       - no such thread (404)
+    ThreadAlreadyExists  - create with an id already on disk (409)
+    ThreadWriteError     - the file or its directory could not be written (500)
+    CorruptThreadError   - the file exists but failed validation (500)
+    ThreadBusyError      - another operation owns the thread right now (409)
 
 Thread: dataclass with .meta (dict) and .messages (list of validated
 message line dicts, each containing role/content/ts).
@@ -37,9 +61,13 @@ Dependencies: stdlib only. Directories are injected so tests can use
 temporary folders and M1-B passes the real configured paths.
 """
 
+import contextlib
 import json
+import math
 import os
 import re
+import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -63,8 +91,30 @@ class ThreadError(Exception):
     """Thread operation failed. Message is safe to display."""
 
 
+class ThreadNotFound(ThreadError):
+    """No thread file with that id. Nothing was read or written."""
+
+
+class ThreadAlreadyExists(ThreadError):
+    """A thread with that id is already on disk. It was not overwritten."""
+
+
+class ThreadWriteError(ThreadError):
+    """The thread file or its directory could not be written.
+
+    Previous bytes are always left intact and no temp is promoted.
+    """
+
+
 class CorruptThreadError(ThreadError):
     """The thread file exists but failed validation. It was not modified."""
+
+
+class ThreadBusyError(ThreadError):
+    """The thread is being mutated by another operation right now.
+
+    Nothing was read for write purposes and nothing was written.
+    """
 
 
 @dataclass
@@ -75,6 +125,80 @@ class Thread:
 
 def default_threads_dir() -> str:
     return os.path.join(get_project_root(), "data", "threads")
+
+
+# --- locking ---------------------------------------------------------------
+# Short I/O lock: held only while reading a thread file or replacing it with
+# a finished temp. Deliberately NOT the mutation gate, so a slow generation
+# never blocks a GET.
+_IO_LOCK = threading.RLock()
+
+# Process-wide registry of mutation gates: canonical thread path -> entry.
+# Each entry holds one reentrant lock plus a reference count of everyone
+# inside it (holder AND waiters), so a whole turn can call create/append
+# reentrantly without deadlocking itself, and the entry cannot disappear
+# while somebody is still waiting for it. The key is canonical
+# (normcase+realpath) so that aliases, separators, case and root spellings
+# of the same file reach the SAME gate.
+#
+# "Count me in" happens in the SAME critical section as "hand me the lock",
+# so a non-blocking entrant is never lost and always unwinds its own claim.
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: dict = {}
+
+
+def _lock_key(path: str) -> str:
+    """Canonical identity of a thread file: two spellings of the same file
+    must resolve to the same gate."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _lock_entry(key: str) -> dict:
+    """Registry entry for one canonical path (caller holds the guard)."""
+    entry = _LOCKS.get(key)
+    if entry is None:
+        entry = _LOCKS[key] = {"lock": threading.RLock(), "refs": 0}
+    return entry
+
+
+def _release_claim(key: str, entry: dict) -> None:
+    """Drop one claim; the entry dies with the last one (guard held)."""
+    entry["refs"] -= 1
+    if entry["refs"] <= 0 and _LOCKS.get(key) is entry:
+        del _LOCKS[key]
+
+
+def new_thread_id() -> str:
+    """Timestamp + random suffix. A collision is rejected, never overwritten."""
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
+
+
+@contextlib.contextmanager
+def thread_mutating(thread_id: str, threads_dir: Optional[str] = None,
+                    blocking: bool = True):
+    """Exclusive gate for every mutation of a single thread.
+
+    blocking=False raises ThreadBusyError instead of waiting; that is what
+    the API layer uses to answer 409 on overlapping turns or appends. The
+    checked path is yielded so callers write through it instead of
+    rebuilding it.
+    """
+    path = _thread_path(threads_dir or default_threads_dir(), thread_id)
+    key = _lock_key(path)
+    with _LOCKS_GUARD:
+        entry = _lock_entry(key)
+        entry["refs"] += 1  # every entrant counts, even one that is refused
+        lock = entry["lock"]
+    try:
+        if not lock.acquire(blocking=blocking):
+            raise ThreadBusyError(f"thread {thread_id!r} is busy")
+        try:
+            yield path
+        finally:
+            lock.release()
+    finally:
+        with _LOCKS_GUARD:
+            _release_claim(key, entry)
 
 
 def _now() -> str:
@@ -89,38 +213,98 @@ def _thread_path(threads_dir: str, thread_id: str) -> str:
         contained_path(threads_dir, name)
     except ValueError:
         raise ThreadError("invalid thread path") from None
-    return os.path.join(threads_dir, name)
+    full = os.path.join(threads_dir, name)
+    if os.path.islink(full):
+        raise ThreadError("invalid thread path")  # never follow a linked thread file
+    return full
 
 
 def _write_atomic(path: str, lines: list) -> None:
-    tmp = path + ".tmp"
+    """Write a NEW complete file and atomically replace the old one.
+
+    The temp name is unique and created exclusively in the same directory,
+    so a pre-existing (or symlinked) <thread>.jsonl.tmp is never reused,
+    promoted or deleted. On any failure only our own temp is removed and a
+    typed ThreadError is raised - the previous bytes always survive.
+    """
+    directory = os.path.dirname(path) or "."
+    base = os.path.basename(path)
     try:
-        contained_path(os.path.dirname(path), os.path.basename(tmp))
-        if os.path.islink(tmp):
-            raise ValueError("thread temporary file is a link")
+        contained_path(directory, base)
     except ValueError:
-        raise ThreadError("invalid thread temporary path") from None
-    payload = "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(payload)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+        raise ThreadError("invalid thread path") from None
+    try:
+        text = "\n".join(json.dumps(line, ensure_ascii=False, allow_nan=False) for line in lines)
+        payload = (text + "\n").encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        raise ThreadWriteError("thread record could not be serialized") from None
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=directory, prefix=base + ".",
+                                         suffix=".tmp", delete=False) as f:
+            tmp = f.name
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        with _IO_LOCK:
+            os.replace(tmp, path)
+            tmp = None  # promoted: from here on the old file is gone for good
+    except OSError:
+        raise ThreadWriteError("thread file could not be written") from None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)  # only ever our own temp
+            except OSError:
+                pass
+
+
+def _unique_object(pairs) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def _parse_record(thread_id: str, line_no: int, line: str):
+    try:
+        obj = json.loads(line, object_pairs_hook=_unique_object,
+                         parse_constant=_finite_number, parse_float=_finite_number)
+        # Escapes can decode to lone surrogates even when the file is UTF-8.
+        # Reject those records before they can fail on an API response or rewrite.
+        if "\\u" in line:
+            json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        return obj
+    except (ValueError, RecursionError):
+        raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} has invalid JSON") from None
 
 
 def _parse_meta(thread_id: str, obj) -> dict:
     if not isinstance(obj, dict) or obj.get("type") != "meta":
         raise CorruptThreadError(f"thread {thread_id!r}: first line must be the meta record")
-    if obj.get("version") != META_VERSION:
-        raise CorruptThreadError(
-            f"thread {thread_id!r}: unsupported meta version {obj.get('version')!r}")
+    if type(obj.get("version")) is not int or obj["version"] != META_VERSION:
+        raise CorruptThreadError(f"thread {thread_id!r}: unsupported meta version")
     for key in _META_REQUIRED:
         if key not in obj:
             raise CorruptThreadError(f"thread {thread_id!r}: meta missing {key!r}")
     if obj["thread_id"] != thread_id:
         raise CorruptThreadError(f"thread {thread_id!r}: meta thread_id mismatch")
-    if not isinstance(obj["message_count"], int) or obj["message_count"] < 0:
+    if type(obj["message_count"]) is not int or obj["message_count"] < 0:
         raise CorruptThreadError(f"thread {thread_id!r}: bad message_count")
+    for key in ("created_at", "updated_at", "character_id", "persona_id"):
+        if not isinstance(obj[key], str) or not obj[key].strip():
+            raise CorruptThreadError(f"thread {thread_id!r}: bad {key}")
+    if obj.get("model") is not None and not isinstance(obj["model"], str):
+        raise CorruptThreadError(f"thread {thread_id!r}: bad model")
     for key in ("character_snapshot", "persona_snapshot"):
         if not isinstance(obj[key], dict):
             raise CorruptThreadError(f"thread {thread_id!r}: {key} must be a mapping")
@@ -132,34 +316,36 @@ def _parse_msg(thread_id: str, line_no: int, obj) -> dict:
         raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} is not a msg record")
     if obj.get("role") not in _MSG_ROLES:
         raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} has bad role")
-    if not isinstance(obj.get("content"), str):
+    if not isinstance(obj.get("content"), str) or not obj["content"].strip():
         raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} has bad content")
-    if not isinstance(obj.get("ts"), str):
-        raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} is missing ts")
+    if not isinstance(obj.get("ts"), str) or not obj["ts"].strip():
+        raise CorruptThreadError(f"thread {thread_id!r}: line {line_no} has bad ts")
     return obj
 
 
 def get_thread(thread_id: str, threads_dir: Optional[str] = None) -> Thread:
     threads_dir = threads_dir or default_threads_dir()
     path = _thread_path(threads_dir, thread_id)
-    if not os.path.isfile(path):
-        raise ThreadError(f"thread {thread_id!r} not found")
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except (OSError, UnicodeDecodeError) as e:
-        raise CorruptThreadError(
-            f"thread {thread_id!r}: unreadable ({e.__class__.__name__})") from None
+    with _IO_LOCK:  # short: only the read, never a generation
+        if not os.path.isfile(path):
+            raise ThreadNotFound(f"thread {thread_id!r} not found")
+        try:
+            with open(path, "r", encoding="utf-8", newline="\n") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise CorruptThreadError(
+                f"thread {thread_id!r}: unreadable ({e.__class__.__name__})") from None
 
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if not lines:
+    # Split on the REAL newline only. str.splitlines() also breaks on
+    # U+2028/U+0085/U+000B/U+000C, which would shred a JSON string that
+    # legitimately contains them. Accept CRLF and a complete final record
+    # without a newline, but never silently discard blank records.
+    if not text:
         raise CorruptThreadError(f"thread {thread_id!r}: file is empty")
-
-    try:
-        meta = _parse_meta(thread_id, json.loads(lines[0]))
-        messages = [_parse_msg(thread_id, i, json.loads(ln)) for i, ln in enumerate(lines[1:], start=2)]
-    except json.JSONDecodeError as e:
-        raise CorruptThreadError(f"thread {thread_id!r}: invalid JSON ({e})") from None
+    lines = text.removesuffix("\n").split("\n")
+    meta = _parse_meta(thread_id, _parse_record(thread_id, 1, lines[0]))
+    messages = [_parse_msg(thread_id, i, _parse_record(thread_id, i, ln))
+                for i, ln in enumerate(lines[1:], start=2)]
 
     if meta["message_count"] != len(messages):
         raise CorruptThreadError(
@@ -177,28 +363,33 @@ def create_thread(character, persona, model: Optional[str] = None,
     thread id whose file already exists is rejected - existing
     conversations are never silently overwritten.
     """
+    if model is not None and not isinstance(model, str):
+        raise ThreadError("model must be a string or None")
     threads_dir = threads_dir or default_threads_dir()
-    os.makedirs(threads_dir, exist_ok=True)
+    try:
+        os.makedirs(threads_dir, exist_ok=True)
+    except OSError:
+        raise ThreadWriteError("thread directory could not be created") from None
     if thread_id is None:
-        thread_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
-    path = _thread_path(threads_dir, thread_id)  # validates the id
-    if os.path.exists(path):
-        raise ThreadError(f"thread {thread_id!r} already exists")
-    now = _now()
-    meta = {
-        "type": "meta",
-        "version": META_VERSION,
-        "thread_id": thread_id,
-        "created_at": now,
-        "updated_at": now,
-        "character_id": character.id,
-        "persona_id": persona.id,
-        "model": model,
-        "message_count": 0,
-        "character_snapshot": character.raw,
-        "persona_snapshot": persona.raw,
-    }
-    _write_atomic(path, [meta])
+        thread_id = new_thread_id()
+    with thread_mutating(thread_id, threads_dir) as path:  # check+write: one step
+        if os.path.exists(path):
+            raise ThreadAlreadyExists(f"thread {thread_id!r} already exists")
+        now = _now()
+        meta = {
+            "type": "meta",
+            "version": META_VERSION,
+            "thread_id": thread_id,
+            "created_at": now,
+            "updated_at": now,
+            "character_id": character.id,
+            "persona_id": persona.id,
+            "model": model,
+            "message_count": 0,
+            "character_snapshot": character.raw,
+            "persona_snapshot": persona.raw,
+        }
+        _write_atomic(path, [meta])
     return Thread(meta=meta, messages=[])
 
 
@@ -210,19 +401,21 @@ def append_message(thread_id: str, role: str, content: str,
         raise ThreadError(f"role must be one of {('/'.join(_MSG_ROLES))!r}")
     if not isinstance(content, str) or not content.strip():
         raise ThreadError("content must be a non-empty string")
+    if model is not None and not isinstance(model, str):
+        raise ThreadError("model must be a string or None")
 
     threads_dir = threads_dir or default_threads_dir()
-    thread = get_thread(thread_id, threads_dir)  # raises CorruptThreadError before any write
+    with thread_mutating(thread_id, threads_dir) as path:  # read-modify-write
+        thread = get_thread(thread_id, threads_dir)  # raises CorruptThreadError before any write
 
-    msg = {"type": "msg", "role": role, "content": content, "ts": _now()}
-    meta = dict(thread.meta)
-    meta["updated_at"] = msg["ts"]
-    meta["message_count"] = len(thread.messages) + 1
-    if model:
-        meta["model"] = model
+        msg = {"type": "msg", "role": role, "content": content, "ts": _now()}
+        meta = dict(thread.meta)
+        meta["updated_at"] = msg["ts"]
+        meta["message_count"] = len(thread.messages) + 1
+        if model:
+            meta["model"] = model
 
-    path = _thread_path(threads_dir, thread_id)
-    _write_atomic(path, [meta] + thread.messages + [msg])
+        _write_atomic(path, [meta] + thread.messages + [msg])
     return Thread(meta=meta, messages=thread.messages + [msg])
 
 

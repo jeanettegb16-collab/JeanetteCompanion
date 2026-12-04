@@ -18,7 +18,16 @@ Character mode:
   Response shape: {"thread_id": ..., "response": <inference result>}
 
 Errors: unknown card/persona/thread -> 404; bad new turns -> 400;
-corrupt thread -> 500; inference failure -> 502 (as in M0-B).
+corrupt or unwritable thread -> 500; inference failure -> 502 (as in
+M0-B); overlapping turn or id already taken -> 409 (nothing was mutated).
+Thread failures are mapped ONCE, at the end of the branch, through
+routers.threads.thread_error_status.
+
+Concurrency: the WHOLE turn - history read, thread creation with a
+pre-allocated id, user turns, inference and the assistant save - runs
+under one exclusive, non-blocking per-thread lock (core.threads.
+thread_mutating). A second turn or a manual append hitting the same
+thread gets 409 instead of interleaving.
 
 Dependencies: core.{characters,personas,prompt,threads} + routers.common.
 Interface: create_chat_router(config, client, cards_dir=None,
@@ -37,6 +46,7 @@ from companion.core import prompt as PR
 from companion.core import threads as T
 from companion.core.inference import InferenceError
 from companion.routers.common import make_auth_dependency
+from companion.routers.threads import thread_error_status
 
 
 class ChatRequest(BaseModel):
@@ -114,59 +124,63 @@ def create_chat_router(config: dict, client, cards_dir=None,
 
         turns = _new_turns(req.messages)
 
-        if req.thread_id:
-            try:
-                thread = T.get_thread(req.thread_id, threads_dir)
-            except T.ThreadError as e:
-                if "not found" in str(e):
-                    raise HTTPException(status_code=404, detail=str(e))
-                raise HTTPException(status_code=500, detail=str(e))  # corrupt or bad id
-            history = [{"role": m["role"], "content": m["content"]} for m in thread.messages]
-            include_initial = False
-        else:
-            try:
-                thread = T.create_thread(card, persona, model=req.model, threads_dir=threads_dir)
-            except T.ThreadError as e:
-                raise HTTPException(status_code=409, detail=str(e))
-            history, include_initial = [], True
-
-        thread_id = thread.meta["thread_id"]
-
-        # persist the new turns BEFORE inference (crash safety)
-        for turn in turns:
-            try:
-                T.append_message(thread_id, turn["role"], turn["content"],
-                                 model=req.model, threads_dir=threads_dir)
-            except T.ThreadError as e:
-                raise HTTPException(status_code=500, detail=str(e))
-
-        messages = PR.assemble_messages(
-            PR.load_system_prompt(), card, persona, history + turns,
-            include_initial=include_initial,
-        )
-        messages = PR.fit_to_budget(messages, history_budget)
-        # explicit request value wins; else card default; else 0.7
-        temperature = req.temperature if req.temperature is not None \
-                    else card.temperature if card.temperature is not None else 0.7
-
+        # One exclusive gate for the whole turn, keyed by the thread id in
+        # use - the existing one, or a freshly allocated one so that a new
+        # conversation is locked from the very first byte it writes.
+        thread_id = req.thread_id or T.new_thread_id()
         try:
-            result = client.chat(
-                messages, model=req.model, max_tokens=req.max_tokens, temperature=temperature,
-            )
-        except InferenceError as e:
-            raise HTTPException(status_code=502, detail=str(e))
+            with T.thread_mutating(thread_id, threads_dir, blocking=False):
+                if req.thread_id:
+                    thread = T.get_thread(thread_id, threads_dir)
+                    history = [{"role": m["role"], "content": m["content"]} for m in thread.messages]
+                    include_initial = False
+                else:
+                    thread = T.create_thread(card, persona, model=req.model,
+                                             threads_dir=threads_dir,
+                                             thread_id=thread_id)
+                    history, include_initial = [], True
 
-        # persist the assistant reply (best effort on the standard shape)
-        actual_model = req.model
-        if isinstance(result, dict) and isinstance(result.get("model"), str):
-            actual_model = result["model"]  # record the model that actually answered
-        try:
-            reply = result["choices"][0]["message"]["content"]
-            if isinstance(reply, str) and reply.strip():
-                T.append_message(thread_id, "assistant", reply,
-                                 model=actual_model, threads_dir=threads_dir)
-        except (KeyError, IndexError, TypeError, T.ThreadError):
-            pass  # non-standard response shape: return it, thread keeps the user turns
+                # persist the new turns BEFORE inference (crash safety)
+                for turn in turns:
+                    T.append_message(thread_id, turn["role"], turn["content"],
+                                     model=req.model, threads_dir=threads_dir)
+
+                messages = PR.assemble_messages(
+                    PR.load_system_prompt(), card, persona, history + turns,
+                    include_initial=include_initial,
+                )
+                messages = PR.fit_to_budget(messages, history_budget)
+                # explicit request value wins; else card default; else 0.7
+                temperature = req.temperature if req.temperature is not None \
+                            else card.temperature if card.temperature is not None else 0.7
+
+                try:
+                    result = client.chat(
+                        messages, model=req.model, max_tokens=req.max_tokens, temperature=temperature,
+                    )
+                except InferenceError as e:
+                    raise HTTPException(status_code=502, detail=str(e)) from e
+
+                # Persist the assistant reply. A non-standard shape has
+                # nothing to save; a FAILED save is an error, never a
+                # silent success (the user turns are already on disk).
+                actual_model = req.model
+                if isinstance(result, dict) and isinstance(result.get("model"), str):
+                    actual_model = result["model"]  # the model that actually answered
+                reply = None
+                if isinstance(result, dict):
+                    try:
+                        candidate = result["choices"][0]["message"]["content"]
+                        if isinstance(candidate, str) and candidate.strip():
+                            reply = candidate
+                    except (KeyError, IndexError, TypeError):
+                        reply = None
+                if reply is not None:
+                    T.append_message(thread_id, "assistant", reply,
+                                     model=actual_model, threads_dir=threads_dir)
+        except T.ThreadError as e:
+            # one place maps every core failure to its status code
+            raise HTTPException(status_code=thread_error_status(e), detail=str(e)) from e
 
         return {"thread_id": thread_id, "response": result}
 

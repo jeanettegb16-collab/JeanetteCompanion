@@ -7,10 +7,15 @@ Endpoints (all require X-Auth-Token):
   GET  /api/threads/{thread_id}            - full thread: meta + messages
   POST /api/threads/{thread_id}/messages   - append {"role", "content"}
 
-Error mapping (core errors -> HTTP):
-  ThreadError "not found"      -> 404
-  ThreadError (bad id/role/content) -> 400
-  CorruptThreadError           -> 500 (server data problem, file left untouched)
+Error mapping (core errors -> HTTP, via thread_error_status):
+  ThreadBusyError / ThreadAlreadyExists        -> 409
+  ThreadNotFound                               -> 404
+  CorruptThreadError / ThreadWriteError        -> 500
+  ThreadError (bad id/role/content)            -> 400
+
+The append endpoint takes the same per-thread mutation lock a chat turn
+takes, non-blocking: while a generation is in flight the append is
+refused and nothing is written. Reads stay available.
 
 Dependencies: companion.core.threads + routers.common only.
 Interface: create_threads_router(config, threads_dir=None) -> APIRouter.
@@ -28,12 +33,19 @@ class MessageIn(BaseModel):
     content: str
 
 
+def thread_error_status(e: T.ThreadError) -> int:
+    """Single source of truth: one core thread failure -> one HTTP status."""
+    if isinstance(e, (T.CorruptThreadError, T.ThreadWriteError)):
+        return 500
+    if isinstance(e, (T.ThreadBusyError, T.ThreadAlreadyExists)):
+        return 409
+    if isinstance(e, T.ThreadNotFound):
+        return 404
+    return 400
+
+
 def _raise(e: T.ThreadError) -> None:
-    if isinstance(e, T.CorruptThreadError):
-        raise HTTPException(status_code=500, detail=str(e))
-    if "not found" in str(e):
-        raise HTTPException(status_code=404, detail=str(e))
-    raise HTTPException(status_code=400, detail=str(e))
+    raise HTTPException(status_code=thread_error_status(e), detail=str(e)) from e
 
 
 def create_threads_router(config: dict, threads_dir=None) -> APIRouter:
@@ -55,7 +67,8 @@ def create_threads_router(config: dict, threads_dir=None) -> APIRouter:
     @router.post("/threads/{thread_id}/messages")
     def append_message(thread_id: str, body: MessageIn):
         try:
-            t = T.append_message(thread_id, body.role, body.content, threads_dir=threads_dir)
+            with T.thread_mutating(thread_id, threads_dir, blocking=False):
+                t = T.append_message(thread_id, body.role, body.content, threads_dir=threads_dir)
         except T.ThreadError as e:
             _raise(e)
         return {"meta": t.meta, "last_message": t.messages[-1]}

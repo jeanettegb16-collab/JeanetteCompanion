@@ -10,6 +10,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -43,6 +45,21 @@ class FakeClient:
         return {"object": "chat.completion", "model": model or "fake-model",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "ECHO"},
                              "finish_reason": "stop"}]}
+
+
+class HangingClient(FakeClient):
+    """Same reply, but blocks inside chat until the test lets it finish."""
+
+    def __init__(self):
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def chat(self, messages, model=None, max_tokens=512, temperature=0.7):
+        result = super().chat(messages, model, max_tokens, temperature)
+        self.entered.set()
+        self.release.wait(10)
+        return result
 
 TOKEN = "test-token"
 CONFIG = {"env": {"ui_auth_token": TOKEN, "host": "127.0.0.1", "port": 8600}}
@@ -307,6 +324,135 @@ def test_chat_character_mode_errors():
         shutil.rmtree(tmp)
 
 
+def test_chat_turn_holds_thread_and_refuses_overlaps():
+    """Batch 2: a generation owns its thread; overlaps get 409, reads stay up."""
+    from companion.core import characters as C, personas as P, threads as T
+    tmp = tempfile.mkdtemp()
+    try:
+        cards, personas, threads_dir = make_dirs(tmp)
+        client = HangingClient()
+        app = FastAPI()
+        app.include_router(create_chat_router(CONFIG, client, cards_dir=cards,
+                                              personas_dir=personas, threads_dir=threads_dir))
+        app.include_router(create_threads_router(CONFIG, threads_dir=threads_dir))
+        card = C.load_card("aria", cards)
+        persona = P.load_persona("jeanette", personas)
+        tid = T.create_thread(card, persona, threads_dir=threads_dir).meta["thread_id"]
+
+        outcome = {}
+
+        def run():
+            with TestClient(app) as c:
+                outcome["r"] = c.post("/api/chat", headers=H, json={
+                    "character_id": "aria", "thread_id": tid,
+                    "messages": [{"role": "user", "content": "lento"}]})
+
+        th = threading.Thread(target=run)
+        th.start()
+        assert client.entered.wait(10), "generation never started"
+        with TestClient(app) as c:
+            # reads remain available while the generation is pending
+            assert c.get(f"/api/threads/{tid}", headers=H).status_code == 200
+            assert c.get("/api/threads", headers=H).status_code == 200
+            # a manual append on the busy thread is refused, without mutation
+            r = c.post(f"/api/threads/{tid}/messages", headers=H,
+                       json={"role": "user", "content": "intruso"})
+            assert r.status_code == 409, r.text
+            # a second turn on the same thread is refused too
+            r2 = c.post("/api/chat", headers=H, json={
+                "character_id": "aria", "thread_id": tid,
+                "messages": [{"role": "user", "content": "superpuesto"}]})
+            assert r2.status_code == 409, r2.text
+            # neither refusal wrote anything: the pending turn's user message
+            # (persisted before inference) is the only thing on disk so far
+            full = c.get(f"/api/threads/{tid}", headers=H).json()
+            assert full["meta"]["message_count"] == 1, full["meta"]
+            assert [m["content"] for m in full["messages"]] == ["lento"], full["messages"]
+        client.release.set()
+        th.join(15)
+        assert not th.is_alive()
+        assert outcome["r"].status_code == 200, outcome["r"].text
+
+        contents = [m["content"] for m in T.get_thread(tid, threads_dir).messages]
+        assert contents == ["lento", "ECHO"], contents
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_chat_duplicate_new_thread_id_concurrent():
+    """Batch 2: two turns racing on the SAME generated id -> one wins, one 409s.
+
+    No thread_id is sent (that path answers 404 for an unknown id and never
+    reaches inference): the race is on the id the router allocates itself,
+    so new_thread_id is pinned to one fixed value for both requests.
+    """
+    from companion.core import threads as T
+    tmp = tempfile.mkdtemp()
+    cards, personas, threads_dir = make_dirs(tmp)
+    client = HangingClient()
+    th = None
+    outcome = {}
+    try:
+        app = FastAPI()
+        app.include_router(create_chat_router(CONFIG, client, cards_dir=cards,
+                                              personas_dir=personas, threads_dir=threads_dir))
+
+        def run():
+            with TestClient(app) as c:
+                outcome["r"] = c.post("/api/chat", headers=H, json={
+                    "character_id": "aria",
+                    "messages": [{"role": "user", "content": "primero"}]})
+
+        with mock.patch.object(T, "new_thread_id", return_value="raced-thread"):
+            th = threading.Thread(target=run)
+            th.start()
+            assert client.entered.wait(10), "the first generation never started"
+            with TestClient(app) as c:
+                r = c.post("/api/chat", headers=H, json={
+                    "character_id": "aria",
+                    "messages": [{"role": "user", "content": "segundo"}]})
+                assert r.status_code == 409, r.text
+            client.release.set()
+            th.join(15)
+        assert not th.is_alive()
+        assert outcome["r"].status_code == 200, outcome["r"].text
+        assert os.path.isfile(os.path.join(threads_dir, "raced-thread.jsonl"))
+    finally:
+        client.release.set()  # nunca deja la generación colgada
+        if th is not None:
+            th.join(15)
+        shutil.rmtree(tmp)
+
+
+def test_chat_assistant_write_failure_returns_500():
+    """Batch 2: a failed assistant save is a 500 and the user turn survives."""
+    from companion.core import threads as T
+    tmp = tempfile.mkdtemp()
+    try:
+        c, tdir, fake = make_app(tmp)
+        real_write = T._write_atomic
+
+        def fail_on_assistant(path, lines):
+            if lines and lines[-1].get("role") == "assistant":
+                raise T.ThreadWriteError("no space left on device")
+            return real_write(path, lines)
+
+        with mock.patch.object(T, "_write_atomic", side_effect=fail_on_assistant):
+            r = c.post("/api/chat", headers=H, json={
+                "character_id": "aria", "persona_id": "jeanette",
+                "messages": [{"role": "user", "content": "guardame esto"}]})
+        assert r.status_code == 500, r.text
+
+        # the user turn was persisted BEFORE inference: it must still be there
+        listing = c.get("/api/threads", headers=H).json()["threads"]
+        assert len(listing) == 1, listing
+        assert listing[0]["ok"] is True and listing[0]["message_count"] == 1, listing[0]
+        t = T.get_thread(listing[0]["thread_id"], tdir)
+        assert [m["content"] for m in t.messages] == ["guardame esto"], t.messages
+    finally:
+        shutil.rmtree(tmp)
+
+
 def test_create_app_full_stack():
     """create_app with a fake client: health, raw chat, static old UI."""
     from companion.server import create_app
@@ -353,6 +499,9 @@ def main():
     check("chat raw mode passthrough (old UI contract)", test_chat_raw_mode_passthrough)
     check("chat character mode: create, continue, snapshots", test_chat_character_mode_new_thread_and_continuation)
     check("chat character mode error mapping", test_chat_character_mode_errors)
+    check("chat turn holds thread: 409 overlaps, reads OK", test_chat_turn_holds_thread_and_refuses_overlaps)
+    check("chat duplicate new thread id raced -> 409", test_chat_duplicate_new_thread_id_concurrent)
+    check("chat assistant write failure -> 500, user turn kept", test_chat_assistant_write_failure_returns_500)
     check("create_app full stack (health/raw chat/UI/models)", test_create_app_full_stack)
     print("-" * 40)
     if FAILURES:
