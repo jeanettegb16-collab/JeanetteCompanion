@@ -2,91 +2,248 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jeanette's Companion</title>
 <style>
-  :root { color-scheme: dark; }
-  body { font-family: system-ui, sans-serif; background: #14161a; color: #e8e6e3;
-         max-width: 720px; margin: 0 auto; padding: 24px 16px; display: flex;
-         flex-direction: column; height: 100vh; box-sizing: border-box; }
-  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
-  #status { font-size: 12px; color: #8a8f98; margin-bottom: 12px; }
+  :root { color-scheme: dark;
+          --bg:#14161a; --panel:#1b1e24; --panel2:#22262e; --line:#333845;
+          --text:#e8e6e3; --dim:#8a8f98; --accent:#7048e8; --accent2:#3b5bdb; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text);
+         margin: 0; height: 100vh; display: flex; overflow: hidden; }
+
+  /* ---------- sidebar ---------- */
+  #sidebar { width: 240px; min-width: 240px; background: var(--panel); border-right: 1px solid var(--line);
+             display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+  #sidebar h1 { font-size: 15px; margin: 0; }
+  #health { font-size: 11px; color: var(--dim); line-height: 1.5; word-break: break-all; }
+  .sel { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
+         background: var(--panel2); color: var(--text); font-size: 13px; }
+  label { font-size: 11px; color: var(--dim); display: block; margin-bottom: 3px; }
+  #newchat { padding: 10px; border-radius: 8px; border: none; background: var(--accent);
+             color: #fff; font-size: 13px; cursor: pointer; }
+  #threads { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+  .thread { padding: 8px 10px; border-radius: 8px; font-size: 12px; cursor: pointer;
+            border: 1px solid transparent; color: var(--text); background: none; text-align: left; }
+  .thread:hover { background: var(--panel2); }
+  .thread.active { border-color: var(--accent); background: var(--panel2); }
+  .thread .meta { color: var(--dim); font-size: 11px; }
+  .thread.bad { color: #ffa8a8; cursor: default; }
+
+  /* ---------- chat ---------- */
+  #main { flex: 1; display: flex; flex-direction: column; padding: 16px; gap: 10px; min-width: 0; }
   #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
-         padding: 12px; background: #1b1e24; border-radius: 10px; }
-  .msg { max-width: 85%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap;
-         line-height: 1.45; font-size: 14px; }
-  .user { align-self: flex-end; background: #3b5bdb; color: #fff; }
-  .bot  { align-self: flex-start; background: #2a2e37; }
+         padding: 14px; background: var(--panel); border-radius: 12px; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap;
+         line-height: 1.5; font-size: 14px; overflow-wrap: break-word; }
+  .user { align-self: flex-end; background: var(--accent2); color: #fff; border-bottom-right-radius: 4px; }
+  .bot  { align-self: flex-start; background: var(--panel2); border-bottom-left-radius: 4px; }
+  .sys  { align-self: center; color: var(--dim); font-size: 12px; }
   .err  { align-self: center; color: #ff8787; font-size: 12px; }
-  form { display: flex; gap: 8px; margin-top: 12px; }
-  input { flex: 1; padding: 12px; border-radius: 10px; border: 1px solid #333845;
-          background: #1b1e24; color: inherit; font-size: 14px; outline: none; }
-  input:focus { border-color: #3b5bdb; }
-  button { padding: 12px 20px; border-radius: 10px; border: none; background: #3b5bdb;
-           color: #fff; font-size: 14px; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: wait; }
+  .typing { align-self: flex-start; color: var(--dim); font-size: 13px; padding: 4px 8px; }
+
+  /* ---------- token bar ---------- */
+  #tokenbar { display: none; gap: 8px; align-items: center; }
+  #tokenbar.show { display: flex; }
+  #tokenbar input { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid var(--line);
+                    background: var(--panel2); color: var(--text); font-size: 13px; }
+  #tokenbar button { padding: 10px 16px; border-radius: 8px; border: none; background: var(--accent2);
+                     color: #fff; cursor: pointer; }
+
+  /* ---------- composer ---------- */
+  form { display: flex; gap: 8px; }
+  textarea { flex: 1; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+             background: var(--panel); color: var(--text); font-size: 14px; font-family: inherit;
+             resize: none; outline: none; min-height: 48px; max-height: 160px; line-height: 1.4; }
+  textarea:focus { border-color: var(--accent); }
+  #go { padding: 0 22px; border-radius: 12px; border: none; background: var(--accent);
+        color: #fff; font-size: 14px; cursor: pointer; }
+  #go:disabled { opacity: .5; cursor: wait; }
 </style>
 </head>
 <body>
-  <h1>Jeanette's Companion</h1>
-  <div id="status">connecting&hellip;</div>
-  <div id="log"></div>
-  <form id="f">
-    <input id="in" placeholder="Say something&hellip;" autocomplete="off" autofocus>
-    <button id="go">Send</button>
-  </form>
-<script>
-const log = document.getElementById('log');
-const statusEl = document.getElementById('status');
-let token = localStorage.getItem('jc_token') || '';
-let history = [];
+  <div id="sidebar">
+    <h1>Jeanette's Companion</h1>
+    <div id="health">connecting&hellip;</div>
+    <div>
+      <label for="char">Character</label>
+      <select id="char" class="sel"><option value="">(raw - no character)</option></select>
+    </div>
+    <div>
+      <label for="persona">Persona (you)</label>
+      <select id="persona" class="sel"></select>
+    </div>
+    <button id="newchat">+ New chat</button>
+    <div id="threads"></div>
+  </div>
 
-function add(cls, text) {
+  <div id="main">
+    <div id="tokenbar">
+      <input id="tokenin" type="password" placeholder="UI auth token (from .env &rarr; UI_AUTH_TOKEN)">
+      <button id="tokenok">Unlock</button>
+    </div>
+    <div id="log"></div>
+    <form id="f">
+      <textarea id="in" placeholder="Say something&hellip; (Enter to send, Shift+Enter for a new line)"
+                rows="1" autofocus></textarea>
+      <button id="go" type="submit">Send</button>
+    </form>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const logEl = $('log'), healthEl = $('health'), threadsEl = $('threads');
+let token = localStorage.getItem('jc_token') || '';
+let threadId = null;          // null = next send starts a new thread
+let busy = false;
+let cards = [], personas = [];
+
+/* ---------- helpers ---------- */
+function esc(s){ const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function fmt(text){  // escape, then *italics* -> <em> (roleplay convention)
+  return esc(text).replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+}
+function add(cls, html){
   const d = document.createElement('div');
   d.className = 'msg ' + cls;
-  d.textContent = text;
-  log.appendChild(d);
-  log.scrollTop = log.scrollHeight;
+  d.innerHTML = html;
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+  return d;
 }
-async function refreshStatus() {
+function api(path, opts = {}){
+  return fetch(path, { ...opts, headers: { 'Content-Type': 'application/json',
+                                           'X-Auth-Token': token, ...(opts.headers||{}) } })
+    .then(async r => {
+      if (r.status === 401) { showTokenBar(); throw new Error('token rejected or missing'); }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+      return d;
+    });
+}
+function showTokenBar(){ $('tokenbar').classList.add('show'); $('tokenin').focus(); }
+
+/* ---------- boot ---------- */
+async function refreshHealth(){
   try {
     const h = await (await fetch('/health')).json();
-    statusEl.textContent =
-      `model endpoint ${h.inference_target.replace('http://','')} | key: ${h.key_source}`;
-  } catch { statusEl.textContent = 'server unreachable'; }
+    healthEl.textContent = `${h.inference_target.replace('http://','')} | key: ${h.key_source}`;
+  } catch { healthEl.textContent = 'server unreachable'; }
 }
-async function send() {
-  if (!token) {
-    token = prompt('UI auth token (from .env -> UI_AUTH_TOKEN):') || '';
-    if (!token) return;
-    localStorage.setItem('jc_token', token);
-  }
-  const inEl = document.getElementById('in');
-  const text = inEl.value.trim();
-  if (!text) return;
-  inEl.value = '';
-  add('user', text);
-  history.push({role: 'user', content: text});
-  document.getElementById('go').disabled = true;
+async function refreshCharacters(){
   try {
-    const r = await fetch('/api/chat', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-Auth-Token': token},
-      body: JSON.stringify({messages: history, max_tokens: 512})
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || r.status);
-    const reply = d.choices[0].message.content.trim();
-    add('bot', reply);
-    history.push({role: 'assistant', content: reply});
-  } catch (e) {
-    add('err', 'error: ' + e.message);
-    history.pop();
-  }
-  document.getElementById('go').disabled = false;
-  inEl.focus();
+    const d = await api('/api/characters');
+    cards = d.cards || [];
+    $('char').innerHTML = '<option value="">(raw - no character)</option>' +
+      cards.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    (d.errors||[]).forEach(e => add('err', 'card error: ' + esc(e)));
+  } catch (e) { if (e.message.includes('token')) return; add('err', esc(e.message)); }
 }
-document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); send(); });
-refreshStatus();
+async function refreshPersonas(){
+  try {
+    const d = await api('/api/personas');
+    personas = d.personas || [];
+    $('persona').innerHTML = personas.map(p =>
+      `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  } catch (e) { if (e.message.includes('token')) return; add('err', esc(e.message)); }
+}
+async function refreshThreads(){
+  try {
+    const d = await api('/api/threads');
+    threadsEl.innerHTML = '';
+    (d.threads || []).slice().reverse().forEach(t => {
+      const b = document.createElement('button');
+      b.className = 'thread' + (t.thread_id === threadId ? ' active' : '') + (t.ok ? '' : ' bad');
+      if (t.ok) {
+        b.innerHTML = `${esc(t.character_id)} <span class="meta">&middot; ${t.message_count} msgs<br>${esc(t.updated_at)}</span>`;
+        b.onclick = () => openThread(t.thread_id);
+      } else {
+        b.textContent = t.thread_id + ' (unreadable)';
+      }
+      threadsEl.appendChild(b);
+    });
+  } catch (e) { if (e.message.includes('token')) return; }
+}
+async function openThread(id){
+  try {
+    const d = await api('/api/threads/' + encodeURIComponent(id));
+    threadId = id;
+    logEl.innerHTML = '';
+    add('sys', `thread ${esc(id)} &middot; character: ${esc(d.meta.character_id)} &middot; ${d.messages.length} messages`);
+    d.messages.forEach(m => add(m.role === 'user' ? 'user' : 'bot', fmt(m.content)));
+    refreshThreads();
+  } catch (e) { add('err', esc(e.message)); }
+}
+
+/* ---------- sending ---------- */
+async function send(){
+  const text = $('in').value.trim();
+  if (!text || busy) return;
+  const charId = $('char').value;
+  $('in').value = ''; $('in').style.height = '';
+  busy = true; $('go').disabled = true;
+  add('user', fmt(text));
+  const typing = add('typing', '&hellip;');
+  try {
+    let d;
+    if (charId) {
+      d = await api('/api/chat', { method: 'POST', body: JSON.stringify({
+        character_id: charId, persona_id: $('persona').value || null,
+        thread_id: threadId, messages: [{ role: 'user', content: text }],
+        max_tokens: 1024 }) });
+      threadId = d.thread_id;
+      const reply = d.response?.choices?.[0]?.message?.content?.trim();
+      typing.remove();
+      if (reply) add('bot', fmt(reply));
+      refreshThreads();
+    } else {
+      // raw mode: keep a local history like the old UI
+      rawHistory.push({ role: 'user', content: text });
+      d = await api('/api/chat', { method: 'POST',
+        body: JSON.stringify({ messages: rawHistory, max_tokens: 512 }) });
+      const reply = d.choices?.[0]?.message?.content?.trim() || '';
+      typing.remove();
+      add('bot', fmt(reply));
+      rawHistory.push({ role: 'assistant', content: reply });
+    }
+  } catch (e) {
+    typing.remove();
+    add('err', esc(e.message));
+  }
+  busy = false; $('go').disabled = false; $('in').focus();
+}
+let rawHistory = [];
+
+/* ---------- events ---------- */
+$('f').addEventListener('submit', e => { e.preventDefault(); send(); });
+$('in').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$('in').addEventListener('input', function(){
+  this.style.height = 'auto';
+  this.style.height = Math.min(this.scrollHeight, 160) + 'px';
+});
+$('newchat').onclick = () => {
+  threadId = null; rawHistory = [];
+  logEl.innerHTML = '';
+  add('sys', 'new chat - the next message starts a fresh thread');
+  refreshThreads();
+};
+$('tokenok').onclick = () => {
+  token = $('tokenin').value.trim();
+  if (!token) return;
+  localStorage.setItem('jc_token', token);
+  $('tokenbar').classList.remove('show');
+  boot();
+};
+
+async function boot(){
+  refreshHealth();
+  await Promise.all([refreshCharacters(), refreshPersonas(), refreshThreads()]);
+  if (!cards.length && !threadId) add('sys', 'connected. pick a character or paste a raw message below.');
+}
+if (!token) showTokenBar(); else boot();
+setInterval(refreshHealth, 30000);
 </script>
 </body>
 </html>
