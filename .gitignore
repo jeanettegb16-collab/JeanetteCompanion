@@ -40,3 +40,6 @@ models/*
 *.onnx
 *.pt
 *.pth
+
+# Server test logs
+data/*.log
