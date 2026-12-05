@@ -7,15 +7,16 @@ export class ApiError extends Error {
 }
 
 export function createApi(token, onUnauthorized) {
-  return async function request(path, {method = 'GET', body, signal, raster = false} = {}) {
+  return async function request(path, {method = 'GET', body, signal, raster = false, upload} = {}) {
     // All URLs are app-owned paths; no caller may send credentials off-origin.
     if (!path.startsWith('/api/') || new URL(path, location.href).origin !== location.origin) {
       throw new Error('Invalid API path');
     }
     const headers = {'X-Auth-Token': token};
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (upload) headers['Content-Type'] = 'application/octet-stream';
+    else if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(path, {method, signal, headers, redirect: 'error', cache: 'no-store',
-      body: body === undefined ? undefined : JSON.stringify(body)});
+      body: upload ?? (body === undefined ? undefined : JSON.stringify(body))});
     if (response.status === 401) {
       onUnauthorized();
       throw new ApiError(401, 'Token rejected or missing');

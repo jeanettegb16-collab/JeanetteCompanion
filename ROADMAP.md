@@ -17,6 +17,8 @@
 
 ## M1.2 review gates
 
+Batch 2 (Native Studios and global prompt editor) is implemented and ready for review. See [Batch 2 verification](docs/review/batch2/README.md). Batch 3 is not started.
+
 Completed shell baseline ? **1 Visual and identity foundation** ? 2 Native Studios and global prompt editor ? 3 Prompt continuity and V2 interoperability ? 4 Conversation workflows ? 5 Customization and hardening ? independent read-only audit. Do not start the next batch or M2 automatically. [Architecture](docs/ARCHITECTURE.md) ? [Batch 1 review](docs/review/batch1/README.md).
 
 ## M0-A Checklist

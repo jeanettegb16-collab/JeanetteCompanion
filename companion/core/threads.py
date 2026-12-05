@@ -16,8 +16,8 @@ Safety rules:
     - Mutations are serialized by a process-wide registry of reentrant
       per-thread gates (thread_mutating): one threading.RLock per canonical
       thread path, reference-counted so the entry outlives every entrant
-      (holder AND waiters). The key is os.path.normcase(os.path.realpath())
-      so aliases, separators, case and root spellings reach the SAME gate.
+      (holder AND waiters). The key normalizes realpath spellings so aliases,
+      separators, case and Windows drive prefixes reach the SAME gate.
       It covers both the create check+write and the append read-modify-write.
       A whole chat turn - history read, user turns, inference and assistant
       save - holds that same gate, so overlapping turns get ThreadBusyError
@@ -75,7 +75,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from companion.config import get_project_root
-from companion.core.paths import contained_path, is_file_component
+from companion.core.paths import contained_path, is_file_component, resolved_path_key
 
 META_VERSION = 1
 _MSG_ROLES = ("user", "assistant")
@@ -150,7 +150,7 @@ _LOCKS: dict = {}
 def _lock_key(path: str) -> str:
     """Canonical identity of a thread file: two spellings of the same file
     must resolve to the same gate."""
-    return os.path.normcase(os.path.realpath(path))
+    return resolved_path_key(os.path.realpath(path))
 
 
 def _lock_entry(key: str) -> dict:
@@ -246,9 +246,18 @@ def _write_atomic(path: str, lines: list) -> None:
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        with _IO_LOCK:
-            os.replace(tmp, path)
-            tmp = None  # promoted: from here on the old file is gone for good
+        for delay in (0.01, 0.025, 0.05, 0):
+            try:
+                with _IO_LOCK:
+                    os.replace(tmp, path)
+                tmp = None  # promoted: from here on the old file is gone for good
+                break
+            except OSError as exc:
+                # Windows can briefly deny replacement while another program
+                # holds a file handle. Don't hold the read lock during a retry.
+                if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32) or not delay:
+                    raise
+                time.sleep(delay)
     except OSError:
         raise ThreadWriteError("thread file could not be written") from None
     finally:
@@ -390,11 +399,12 @@ def create_thread(character, persona, model: Optional[str] = None,
             "persona_snapshot": persona.raw,
         }
         # Optional, server-authored extension of the original binding (never YAML-supplied).
-        from companion.core.artwork import capture
+        from companion.core.artwork import capture, display_slot
         try:
             meta['artwork'] = {'version': 1, 'character_avatar': capture(character, 'avatar', threads_dir),
                                'persona_avatar': capture(persona, 'avatar', threads_dir),
-                               'display': capture(character, 'display' if character.raw.get('display') else 'background', threads_dir)}
+                               'display': capture(character, display_slot(character), threads_dir) if display_slot(character) else None,
+                               'background': capture(character, 'background', threads_dir) if 'background' in (character.raw.get('artwork') or {}) or character.raw.get('display') else None}
         except (ValueError, OSError):
             raise ThreadWriteError('Artwork archive could not be written') from None
         _write_atomic(path, [meta])

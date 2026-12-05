@@ -181,7 +181,7 @@ def _validated_backup_text(src: str, kind: str, target: str) -> str:
         text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise SettingsError("backup is unreadable") from None
-    if not text.strip():
+    if not text.strip() and (kind != "system" or text):
         raise SettingsError("backup must not be blank")
     if kind != "system":
         try:

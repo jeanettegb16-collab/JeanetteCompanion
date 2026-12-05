@@ -1,20 +1,24 @@
 import {$} from './api.js';
 
-import {message, artworkCache} from './message.js';
+import {message, artworkCache, applyFraming} from './message.js';
 
-export function createChat(request, signal, {closeDrawer, onGeneration, onReply}) {
-  const loadArt = artworkCache(request, signal);
+export function createChat(request, signal, {closeDrawer, onGeneration, onReply, loadArt}) {
+  loadArt ??= artworkCache(request, signal);
   function line(role, text, label, timestamp) {
     const who = role === 'user' ? 'persona' : 'character';
     const normal = role === 'user' || role === 'bot';
-    const speaker = normal && binding ? binding[`${who}_snapshot`]?.name || binding[`${who}_id`] : label;
+    const speaker = normal && binding ? binding[`${who}_snapshot`]?.display_name || binding[`${who}_snapshot`]?.name || binding[`${who}_id`] : label;
     const digest = normal && binding?.artwork?.version === 1 && binding.artwork[`${who}_avatar`];
-    return message(role, text, String(speaker || label), digest, loadArt, timestamp);
+    return message(role, text, String(speaker || label), digest, loadArt, timestamp, binding?.[`${who}_snapshot`]?.artwork?.avatar);
   }
   let cards = [], personas = [], threads = [], binding, history = [], revision = 0;
   let ready = false, sending = false, loading = false, threadRead, artworkRead, artUrl;
   const on = (node, event, callback) => node.addEventListener(event, callback, {signal});
   const log = $('log'), messages = $('messages');
+  function replaceMessages(...nodes) {
+    for (const article of messages.children) article.releaseArtwork?.();
+    messages.replaceChildren(...nodes);
+  }
   const announce = text => { $('announcement').textContent = text; };
   const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   function end() { log.scrollTop = log.scrollHeight; $('jump').hidden = true; }
@@ -27,7 +31,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
   function same(view) { return !signal.aborted && view === revision; }
   const cardId = () => binding ? binding.character_id : $('character').value;
   const personaId = () => binding ? binding.persona_id : $('persona').value;
-  const validBinding = () => !binding || (cards.some(c => c.id === cardId()) && personas.some(p => p.id === personaId()));
+  const validBinding = () => !binding || (cards.some(c => c.id === cardId()) && (personaId() === '(none)' || personas.some(p => p.id === personaId())));
   function controls() {
     $('send').disabled = !ready || loading || sending || !validBinding();
     $('character').disabled = $('persona').disabled = Boolean(binding) || loading || sending || !ready;
@@ -40,41 +44,55 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
   }
   function options(node, items, blank, current, missingLabel) {
     const opts = blank ? [new Option(blank, '')] : [];
-    for (const item of items) opts.push(new Option(item.name, item.id));
+    for (const item of items) opts.push(new Option(item.display_name || item.name, item.id));
     if (current && !items.some(item => item.id === current)) opts.push(new Option(missingLabel || current, current));
     node.replaceChildren(...opts);
     if (opts.some(option => option.value === current)) node.value = current;
   }
-  let selection = {character: '', persona: 'default'};
+  let selection = {character: '', persona: ''}, defaultPersona = 'default';
   function identities() {
-    options($('character'), cards, 'Raw / no character', binding?.character_id || selection.character,
+    options($('character'), cards, 'Raw / no character', binding?.character_id || (cards.some(c => c.id === selection.character) ? selection.character : ''),
       binding?.character_snapshot?.name);
-    options($('persona'), personas, null, binding?.persona_id || (personas.some(p => p.id === selection.persona) ? selection.persona : ''),
+    options($('persona'), personas, null, binding?.persona_id || (personas.some(p => p.id === selection.persona) ? selection.persona : defaultPersona),
       binding?.persona_snapshot?.name);
     controls();
   }
-  let sharedArt = false;
+  let dossierLease, backgroundLease;
+  function showBackground(digest, framing) {
+    const img = $('chat-background'); img.hidden = true; img.removeAttribute('src');
+    backgroundLease?.release(); backgroundLease = null;
+    if (!digest || signal.aborted) return;
+    const lease = backgroundLease = loadArt(digest);
+    lease.url.then(url => { if (backgroundLease === lease && !signal.aborted) { applyFraming(img, framing); img.src = url; img.hidden = false; } }).catch(() => {});
+  }
   function clearArt(text) {
     $('art').hidden = true; $('art').removeAttribute('src');
-    if (artUrl && !sharedArt) URL.revokeObjectURL(artUrl);
+    if (dossierLease) dossierLease.release();
+    else if (artUrl) URL.revokeObjectURL(artUrl);
+    dossierLease = null;
     artUrl = null; $('art-empty').hidden = false; $('art-empty').textContent = text;
   }
   async function showArtwork() {
     artworkRead?.abort();
     const id = cardId(), card = cards.find(c => c.id === id);
-    const name = binding ? binding.character_snapshot?.name || id : card?.name || id || 'No character selected';
+    const name = binding ? binding.character_snapshot?.display_name || binding.character_snapshot?.name || id : card?.display_name || card?.name || id || 'No character selected';
     $('display-name').textContent = name;
     $('tagline').textContent = (binding ? binding.character_snapshot?.tagline : card?.tagline) || '';
-    const digest = binding?.artwork?.version === 1 && binding.artwork.display;
-    const available = binding ? digest : card?.has_background;
+    const framing = (binding ? binding.character_snapshot?.artwork : card?.artwork)?.display;
+    const bgFrame = (binding ? binding.character_snapshot?.artwork : card?.artwork)?.background;
+    const digest = binding ? (binding.artwork?.version === 1 && binding.artwork.display) : framing?.digest;
+    showBackground(binding ? binding.artwork?.background : bgFrame?.digest, bgFrame);
+    const available = digest || (!binding && card?.legacy_display);
     clearArt(available ? 'Loading artwork…' : 'No artwork configured');
     if (!available) return;
     const controller = artworkRead = new AbortController();
     try {
-      const blob = digest ? await loadArt(digest) : await request(`/api/characters/${encodeURIComponent(id)}/media?kind=background`,
+      const lease = digest ? (dossierLease = loadArt(digest)) : null;
+      const blob = lease ? await lease.url : await request(`/api/characters/${encodeURIComponent(id)}/media?kind=${card.legacy_display}`,
         {signal: controller.signal, raster: true});
       if (signal.aborted || controller.signal.aborted) return;
-      sharedArt = Boolean(digest); artUrl = sharedArt ? blob : URL.createObjectURL(blob);
+      artUrl = lease ? blob : URL.createObjectURL(blob);
+      $('art-frame').style.aspectRatio = applyFraming($('art'), framing);
       $('art').alt = `${name} display artwork`; $('art').src = artUrl;
       $('art').hidden = false; $('art-empty').hidden = true;
     } catch {
@@ -118,7 +136,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       const fragment = document.createDocumentFragment();
       for (const m of result.messages) fragment.append(line(m.role === 'user' ? 'user' : 'bot', m.content,
         m.role === 'user' ? 'You' : 'Assistant', m.ts));
-      messages.replaceChildren(fragment); end();
+      replaceMessages(fragment); end();
       identities(); list(); showArtwork(); log.focus({preventScroll: true});
       announce(`Opened conversation with ${result.messages.length} messages`);
     } catch (error) {
@@ -127,7 +145,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
   }
   function fresh(focus = true) {
     threadRead?.abort(); ++revision; loading = false;
-    binding = null; history = []; $('draft').value = ''; messages.replaceChildren();
+    binding = null; history = []; $('draft').value = ''; replaceMessages();
     add('sys', 'New session. Choose a character and persona in the library, or send a raw message.');
     identities(); list(); showArtwork();
     if (focus) { closeDrawer(false); $('draft').focus(); }
@@ -154,6 +172,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       if (!same(view)) return;
       if (id) {
         binding = result.binding;
+        provisional.releaseArtwork?.();
         provisional.replaceWith(line('user', text, 'You', result.saved_at[0]));
         identities(); list();
         if (!old) showArtwork();
@@ -187,13 +206,12 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
   on($('jump'), 'click', () => { end(); log.focus({preventScroll: true}); });
   on($('art'), 'error', () => { if (artUrl) clearArt('Artwork unavailable'); });
   signal.addEventListener('abort', () => {
-    threadRead?.abort(); artworkRead?.abort(); clearArt('No artwork configured');
-    messages.replaceChildren(); $('threads').replaceChildren(); $('draft').value = '';
+    threadRead?.abort(); artworkRead?.abort(); clearArt('No artwork configured'); showBackground(null);
+    replaceMessages(); $('threads').replaceChildren(); $('draft').value = '';
     for (const id of ['binding', 'readout', 'tagline', 'display-name', 'thread-label', 'announcement']) $(id).textContent = '';
     $('character').replaceChildren(); $('persona').replaceChildren();
   }, {once: true});
-  async function load() {
-    fresh(false);
+  async function refreshIdentities() {
     const settled = await Promise.allSettled([request('/api/characters', {signal}), request('/api/personas', {signal})]);
     if (signal.aborted) return;
     const [characterList, personaList] = settled;
@@ -201,9 +219,15 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       cards = characterList.value.cards;
       for (const error of characterList.value.errors || []) add('err', error);
     } else add('err', `Character library: ${characterList.reason.message}`);
-    if (personaList.status === 'fulfilled') personas = personaList.value.personas;
+    if (personaList.status === 'fulfilled') { personas = personaList.value.personas; defaultPersona = personaList.value.default_id; }
     else add('err', `Persona library: ${personaList.reason.message}`);
     ready = true; identities(); showArtwork(); await refreshThreads();
   }
-  return {load};
+  async function load() { fresh(false); await refreshIdentities(); }
+  async function choose(kind, id) {
+    if (binding) fresh(false);
+    selection[kind] = id;
+    await refreshIdentities();
+  }
+  return {load, refreshIdentities, choose};
 }

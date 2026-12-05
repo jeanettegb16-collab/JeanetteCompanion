@@ -25,6 +25,7 @@ from typing import Optional
 import yaml
 
 from companion.config import get_project_root
+from companion.core.artwork import validate_slots, PERSONA_SLOTS
 from companion.core.paths import contained_path, is_file_component
 
 
@@ -48,6 +49,12 @@ class Persona:
 def _validate(persona_id: str, data) -> dict:
     if not isinstance(data, dict):
         raise PersonaError(f"persona {persona_id!r}: top level must be a mapping")
+    if 'artwork' in data:
+        try:
+            validate_slots(data['artwork'], PERSONA_SLOTS)
+        except ValueError as e:
+            raise PersonaError(str(e)) from None
+
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise PersonaError(f"persona {persona_id!r}: 'name' must be a non-empty string or null")
@@ -107,3 +114,17 @@ def discover_personas(directory: Optional[str] = None):
         except ValueError as e:
             errors.append(f"{name}: {e}")
     return personas, errors
+
+
+def default_persona_id(directory=None):
+    directory = directory or default_personas_dir()
+    try:
+        path = contained_path(directory, '.default-persona')
+        with open(path, encoding='utf-8') as stream:
+            identity = stream.read(256)
+        if is_file_component(identity) and any(os.path.isfile(contained_path(directory, identity + ext))
+                                              for ext in ('.yaml', '.yml')):
+            return identity
+    except (OSError, ValueError):
+        pass
+    return 'default'

@@ -36,6 +36,7 @@ from typing import Optional
 import yaml
 
 from companion.config import get_project_root
+from companion.core.artwork import validate_slots, CHARACTER_SLOTS
 from companion.core.paths import contained_path, is_file_component
 
 
@@ -72,7 +73,7 @@ class CharacterCard:
         symlinks are followed; the resolved path must stay inside the
         (also realpath-resolved) card directory.
         """
-        rel = self.avatar if kind == "avatar" else self.background
+        rel = self.raw.get(kind) if kind not in ("avatar", "background") else getattr(self, kind)
         if not rel:
             return None
         try:
@@ -85,6 +86,12 @@ class CharacterCard:
 def _validate(card_id: str, data) -> dict:
     if not isinstance(data, dict):
         raise CardError(f"card {card_id!r}: top level must be a mapping")
+
+    if 'artwork' in data:
+        try:
+            validate_slots(data['artwork'], CHARACTER_SLOTS)
+        except ValueError as e:
+            raise CardError(str(e)) from None
 
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
@@ -122,7 +129,7 @@ def _validate(card_id: str, data) -> dict:
             raise CardError(f"card {card_id!r}: initial_messages[{i}].content must be a non-empty string")
         messages.append({"author": m["author"], "content": content})
 
-    for key in ("avatar", "background"):
+    for key in ("avatar", "background", "display", "card"):
         value = data.get(key)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise CardError(f"card {card_id!r}: {key!r} must be a string path or null")

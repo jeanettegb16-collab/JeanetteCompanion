@@ -70,7 +70,7 @@ def _resolve_persona(persona_id: Optional[str], personas_dir):
     present, else a minimal anonymous persona (character mode still works
     in directories that have no default.yaml)."""
     try:
-        return P.load_persona(persona_id or "default", personas_dir)
+        return P.load_persona(persona_id or P.default_persona_id(personas_dir), personas_dir)
     except P.PersonaError:
         if persona_id is not None:
             raise
@@ -148,7 +148,7 @@ def create_chat_router(config: dict, client, cards_dir=None,
                     saved_at.append(saved.messages[-1]['ts'])
 
                 messages = PR.assemble_messages(
-                    PR.load_system_prompt(), card, persona, history + turns,
+                    PR.load_system_prompt(config.get("paths", {}).get("system_prompt")), card, persona, history + turns,
                     include_initial=include_initial,
                 )
                 messages = PR.fit_to_budget(messages, history_budget)
@@ -191,7 +191,7 @@ def create_chat_router(config: dict, client, cards_dir=None,
         binding = {key: meta[key] for key in ("thread_id", "character_id", "persona_id", "model", "artwork") if key in meta}
         # Return the committed presentation binding, not the prompt-bearing YAML.
         for key in ("character_snapshot", "persona_snapshot"):
-            binding[key] = {field: meta[key][field] for field in ("name", "tagline") if field in meta[key]}
+            binding[key] = {field: meta[key][field] for field in ("name", "display_name", "tagline", "artwork") if field in meta[key] and (field != "artwork" or isinstance(meta[key][field], dict))}
         return {"thread_id": thread_id, "response": result, "binding": binding, "saved_at": saved_at}
 
     return router

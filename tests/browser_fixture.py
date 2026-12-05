@@ -5,7 +5,6 @@ from pathlib import Path
 import socket
 import struct
 import sys
-from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
 import zlib
@@ -64,7 +63,7 @@ def artwork(path, portrait=None):
                      + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
-def serve(root, listener):
+def seed(root):
     for name in ('cards', 'personas', 'threads'):
         (root / name).mkdir()
     artwork(root / 'cards' / 'radar.png')
@@ -85,9 +84,12 @@ def serve(root, listener):
                     '*Telemetry is nominal.* The transcript must remain readable while the console keeps receiving field reports.')
             threads.append_message(identifier, 'user' if index % 2 == 0 else 'assistant', text,
                                    model='fixture-model', threads_dir=str(root / 'threads'))
+
+
+def serve(root, listener):
     port = listener.getsockname()[1]
     os.environ['ALLOW_KEY_DISCOVERY'] = '0'
-    config = {'paths': {'data': str(root)}, 'env': {'ui_auth_token': TOKEN, 'host': '127.0.0.1', 'port': port},
+    config = {'paths': {'data': str(root), 'system_prompt': str(root / 'system_prompt.md')}, 'env': {'ui_auth_token': TOKEN, 'host': '127.0.0.1', 'port': port},
               'inference': {'mode': 'explicit', 'explicit': {'host': '127.0.0.1', 'port': port}}}
     outer = FastAPI()
 
@@ -113,9 +115,16 @@ def serve(root, listener):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='companion-browser-') as tmp, socket.socket() as sock:
+    root, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
+    marker = root / '.browser-fixture'
+    if mode == 'seed' and not any(root.iterdir()):
+        seed(root)
+        marker.touch(exist_ok=False)
+    elif mode != 'reopen' or not marker.is_file():
+        raise SystemExit('Expected an empty or previously seeded browser fixture directory')
+    with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
-        with (patch.object(characters, 'default_cards_dir', return_value=str(Path(tmp) / 'cards')),
-              patch.object(personas, 'default_personas_dir', return_value=str(Path(tmp) / 'personas')),
-              patch.object(threads, 'default_threads_dir', return_value=str(Path(tmp) / 'threads'))):
-            serve(Path(tmp), sock)
+        with (patch.object(characters, 'default_cards_dir', return_value=str(root / 'cards')),
+              patch.object(personas, 'default_personas_dir', return_value=str(root / 'personas')),
+              patch.object(threads, 'default_threads_dir', return_value=str(root / 'threads'))):
+            serve(root, sock)

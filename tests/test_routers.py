@@ -174,7 +174,7 @@ def test_character_media():
         cards = os.path.join(tmp, "cards")
         av = os.path.join(cards, "avatars")
         os.makedirs(av)
-        png = b"\x89PNG fake"
+        png = b"\x89PNG\r\n\x1a\n fake"
         with open(os.path.join(av, "a.png"), "wb") as f:
             f.write(png)
         with open(os.path.join(cards, "aria.yaml"), "a", encoding="utf-8") as f:

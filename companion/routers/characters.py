@@ -14,7 +14,7 @@ cards_dir defaults to the core default; tests inject temporary dirs.
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from companion.core import characters as C
+from companion.core import characters as C, artwork as A
 from companion.routers.common import make_auth_dependency
 
 
@@ -22,6 +22,9 @@ def _summary(card: C.CharacterCard) -> dict:
     return {
         "id": card.id,
         "name": card.name,
+        "display_name": card.raw.get("display_name"),
+        "artwork": card.raw.get("artwork", {}),
+        "legacy_display": A.display_slot(card) if A.display_slot(card) and card.media_path(A.display_slot(card)) else None,
         "tagline": card.tagline,
         "temperature": card.temperature,
         "has_reminder": bool(card.reminder),
@@ -62,12 +65,21 @@ def create_characters_router(config: dict, cards_dir=None) -> APIRouter:
 
     @router.get("/characters/{card_id}/media")
     def card_media(card_id: str, kind: str = Query(default="avatar")):
-        if kind not in ("avatar", "background"):
-            raise HTTPException(status_code=400, detail="kind must be 'avatar' or 'background'")
+        if kind not in A.CHARACTER_SLOTS:
+            raise HTTPException(status_code=400, detail="Invalid artwork slot")
         path = _load(card_id).media_path(kind)
         if not path:
             raise HTTPException(status_code=404, detail=f"{kind} image not found for card {card_id!r}")
-        from fastapi.responses import FileResponse
-        return FileResponse(path)
+        from fastapi.responses import Response
+        try:
+            with open(path, 'rb') as stream:
+                data = stream.read(A.LIMIT + 1)
+        except OSError:
+            raise HTTPException(404, 'Artwork unavailable') from None
+        mime = A.media_type(data)
+        if not mime or len(data) > A.LIMIT:
+            raise HTTPException(404, 'Artwork unavailable')
+        return Response(data, media_type=mime, headers={'X-Content-Type-Options': 'nosniff',
+                        'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'no-store'})
 
     return router

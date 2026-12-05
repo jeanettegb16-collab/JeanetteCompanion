@@ -18,7 +18,10 @@ from companion.routers.common import make_auth_dependency
 
 
 def _view(persona: P.Persona) -> dict:
-    return {"id": persona.id, "name": persona.name, "description": persona.description}
+    result = {"id": persona.id, "name": persona.name, "description": persona.description}
+    if persona.raw.get('display_name'):
+        result['display_name'] = persona.raw['display_name']
+    return result
 
 
 def create_personas_router(config: dict, personas_dir=None) -> APIRouter:
@@ -34,7 +37,7 @@ def create_personas_router(config: dict, personas_dir=None) -> APIRouter:
     @router.get("/personas")
     def list_personas():
         personas, errors = P.discover_personas(personas_dir)
-        return {"personas": [_view(p) for p in personas], "errors": errors}
+        return {"personas": [_view(p) for p in personas], "errors": errors, "default_id": P.default_persona_id(personas_dir)}
 
     @router.get("/personas/{persona_id}")
     def get_persona(persona_id: str):

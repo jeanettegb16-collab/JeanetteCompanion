@@ -72,7 +72,7 @@ def _resolve_persona(persona_id: Optional[str], personas_dir):
     """Same rule as the chat router: explicit id must exist; omitted ->
     'default' if present, else a minimal anonymous persona."""
     try:
-        return P.load_persona(persona_id or "default", personas_dir)
+        return P.load_persona(persona_id or P.default_persona_id(personas_dir), personas_dir)
     except P.PersonaError:
         if persona_id is not None:
             raise
@@ -89,6 +89,8 @@ def _yaml_write_path(root: str, file_id: str) -> str:
 
 def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
                            backups_dir=None, system_prompt_path=None, inference=None) -> APIRouter:
+    if backups_dir is None and config.get('paths', {}).get('data'):
+        backups_dir = os.path.join(config['paths']['data'], 'backups')
     auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["settings"], dependencies=[Depends(auth)])
     if inference is not None:
@@ -113,7 +115,7 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
             except InferenceError as e:
                 raise HTTPException(status_code=502, detail=str(e)) from None
 
-    sp_path = system_prompt_path or PR.DEFAULT_SYSTEM_PROMPT_PATH
+    sp_path = system_prompt_path or config.get("paths", {}).get("system_prompt") or PR.DEFAULT_SYSTEM_PROMPT_PATH
     sp_dir, sp_name = os.path.split(sp_path)
 
     def load_prompt():
@@ -127,12 +129,13 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
     # ------------------------------------------------------------- system prompt
     @router.get("/settings/system-prompt")
     def get_system_prompt():
-        return {"content": load_prompt()}
+        return {"content": load_prompt(), "default_content": PR.SHIPPED_SYSTEM_PROMPT,
+                "is_set": os.path.isfile(sp_path)}
 
     @router.put("/settings/system-prompt")
     def put_system_prompt(body: SystemPromptIn):
-        if not body.content.strip():
-            raise HTTPException(status_code=400, detail="content must be a non-empty string")
+        if body.content and not body.content.strip():
+            raise HTTPException(400, "Use an empty string to omit the global layer")
         backup = None
         try:
             S.validate_size(body.content, S.MAX_SYSTEM_PROMPT_BYTES, "system prompt")

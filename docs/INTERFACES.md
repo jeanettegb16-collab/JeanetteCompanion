@@ -1,6 +1,15 @@
 # Module Interfaces
 
-Public APIs for each module. These are the contracts - what other modules can call.
+See [architecture](ARCHITECTURE.md) for the implemented system. The module sketches below predate M1.2 and describe design intent where they differ from the code.
+
+## Implemented M1.2 Batch 2 HTTP interfaces
+
+All routes below are relative to `/api` and require `X-Auth-Token`.
+
+- `GET /studio/{kind}` lists active and recoverably deleted records; `kind` is `characters` or `personas`. `GET /studio/{kind}/{id}` returns editable fields, a revision, and legacy slot indicators.
+- `PUT /studio/{kind}/{id}` accepts `{fields, revision?, duplicate_from?}`. An absent/null revision creates a record, optionally copying the source first. Updates and `POST /studio/{kind}/{id}/delete` use the returned revision; stale writes return 409. `POST /studio/{kind}/restore` accepts `{name}` using the deleted filename returned by the list. `POST /studio/personas/{id}/default` sets the active default choice.
+- `POST /artwork` accepts bounded `application/octet-stream` raster bytes and returns `{digest}`. `GET /artwork/{digest}` returns verified original bytes, not a transformed render. Assignments and framing are stored in the identity record.
+- `GET /settings/system-prompt` returns `{content, default_content, is_set}`. `PUT` accepts `{content}`; a zero-length string is intentional, not equivalent to a missing file. `GET /settings/backups` lists backups and `POST /settings/restore` accepts `{backup}`.
 
 ## companion.config
 

@@ -34,6 +34,7 @@ from companion.routers.common import make_auth_dependency as make_check
 from companion.routers.personas import create_personas_router
 from companion.routers.preferences import create_preferences_router
 from companion.routers.settings import create_settings_router
+from companion.routers.studio import create_studio_router
 from companion.routers.threads import create_threads_router
 
 log = logging.getLogger("companion.server")
@@ -68,6 +69,7 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     _token_check = make_check(token)
 
     # Routers (registered before the static mount so they always win)
+    app.include_router(create_studio_router(config))
     app.include_router(create_chat_router(config, client))
     app.include_router(create_characters_router(config))
     app.include_router(create_personas_router(config))
