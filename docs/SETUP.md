@@ -29,7 +29,7 @@ python -m companion.main
 
 ## Configure inference in the UI
 
-Open `http://127.0.0.1:8600`, unlock with `UI_AUTH_TOKEN`, and open **Inference settings**.
+Open `http://127.0.0.1:8600`, unlock with `UI_AUTH_TOKEN`, and open **Inference**. The token is kept for the browser tab session; **Lock** clears it. The shell does not need internet access, but a remote provider still does.
 
 1. Enter the provider's API base URL, including `/v1` (or the provider's equivalent) as needed. HTTP is accepted only for loopback; use HTTPS for remote providers.
 2. Enter an API key only if the provider requires one. Save, then select a discovered model or enter its exact ID if `/models` isn't available. Save again to apply the model to chat requests.

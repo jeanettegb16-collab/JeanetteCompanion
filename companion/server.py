@@ -32,6 +32,7 @@ from companion.routers.chat import create_chat_router
 from companion.routers.characters import create_characters_router
 from companion.routers.common import make_auth_dependency as make_check
 from companion.routers.personas import create_personas_router
+from companion.routers.preferences import create_preferences_router
 from companion.routers.settings import create_settings_router
 from companion.routers.threads import create_threads_router
 
@@ -51,7 +52,7 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # Resolve the key at startup so /health can report it.
+        # Resolve the legacy key at startup.
         client.load_key()
         log.info(
             "Server ready. Inference target: %s | key: %s",
@@ -62,7 +63,7 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
             log.warning("UI_AUTH_TOKEN is missing or blank - protected API requests will be denied")
         yield
 
-    app = FastAPI(title="Jeanette's Companion", version="0.2.0-m1b", lifespan=lifespan)
+    app = FastAPI(title="Jeanette's Companion", version="0.2.1-m1.2a", lifespan=lifespan)
 
     _token_check = make_check(token)
 
@@ -72,18 +73,12 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     app.include_router(create_personas_router(config))
     app.include_router(create_settings_router(config, inference=inference))
     app.include_router(create_threads_router(config))
+    app.include_router(create_preferences_router(config))
 
     @app.get("/health")
     def health():
-        active = current_client()
-        return {
-            "status": "ok",
-            "server": f"{config['env']['host']}:{config['env']['port']}",
-            "inference_mode": config["inference"]["mode"],
-            "inference_target": active.base_url,
-            "key_available": active.key_available,
-            "key_source": active.key_source,
-        }
+        return {"status": "ok", "server": f"{config['env']['host']}:{config['env']['port']}",
+                "version": app.version}
 
     @app.get("/api/inference/models")
     def models(x_auth_token: Optional[str] = Header(default=None)):

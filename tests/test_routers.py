@@ -465,7 +465,7 @@ def test_create_app_full_stack():
     app = create_app(full_config, client=fake)
     with TestClient(app) as c:
         h = c.get("/health").json()
-        assert h["status"] == "ok" and h["key_available"] is True
+        assert h == {"status": "ok", "server": "127.0.0.1:8600", "version": app.version}
 
         # raw /api/chat through the real factory (old UI contract)
         r = c.post("/api/chat", headers=H, json={"messages": [{"role": "user", "content": "hi"}]})

@@ -1,334 +1,85 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jeanette's Companion</title>
-<style>
-  :root { color-scheme: dark;
-          --bg:#14161a; --panel:#1b1e24; --panel2:#22262e; --line:#333845;
-          --text:#e8e6e3; --dim:#8a8f98; --accent:#7048e8; --accent2:#3b5bdb; }
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text);
-         margin: 0; height: 100vh; display: flex; overflow: hidden; }
-
-  /* ---------- sidebar ---------- */
-  #sidebar { width: 240px; min-width: 240px; background: var(--panel); border-right: 1px solid var(--line);
-             display: flex; flex-direction: column; padding: 12px; gap: 10px; }
-  #sidebar h1 { font-size: 15px; margin: 0; }
-  #health { font-size: 11px; color: var(--dim); line-height: 1.5; word-break: break-all; }
-  .sel { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
-         background: var(--panel2); color: var(--text); font-size: 13px; }
-  label { font-size: 11px; color: var(--dim); display: block; margin-bottom: 3px; }
-  #newchat { padding: 10px; border-radius: 8px; border: none; background: var(--accent);
-             color: #fff; font-size: 13px; cursor: pointer; }
-  #inference-panel summary { cursor: pointer; font-size: 13px; }
-  #inference-controls { border: 0; padding: 0; margin: 0; min-width: 0;
-                        display: grid; gap: 6px; margin-top: 8px; }
-  #key-state, #inference-status, #model-status { font-size: 11px; color: var(--dim);
-                                               overflow-wrap: anywhere; }
-  #threads { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
-  .thread { padding: 8px 10px; border-radius: 8px; font-size: 12px; cursor: pointer;
-            border: 1px solid transparent; color: var(--text); background: none; text-align: left; }
-  .thread:hover { background: var(--panel2); }
-  .thread.active { border-color: var(--accent); background: var(--panel2); }
-  .thread .meta { color: var(--dim); font-size: 11px; }
-  .thread.bad { color: #ffa8a8; cursor: default; }
-
-  /* ---------- chat ---------- */
-  #main { flex: 1; display: flex; flex-direction: column; padding: 16px; gap: 10px; min-width: 0; }
-  #log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
-         padding: 14px; background: var(--panel); border-radius: 12px; }
-  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap;
-         line-height: 1.5; font-size: 14px; overflow-wrap: break-word; }
-  .user { align-self: flex-end; background: var(--accent2); color: #fff; border-bottom-right-radius: 4px; }
-  .bot  { align-self: flex-start; background: var(--panel2); border-bottom-left-radius: 4px; }
-  .sys  { align-self: center; color: var(--dim); font-size: 12px; }
-  .err  { align-self: center; color: #ff8787; font-size: 12px; }
-  .typing { align-self: flex-start; color: var(--dim); font-size: 13px; padding: 4px 8px; }
-
-  /* ---------- token bar ---------- */
-  #tokenbar { display: none; gap: 8px; align-items: center; }
-  #tokenbar.show { display: flex; }
-  #tokenbar input { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid var(--line);
-                    background: var(--panel2); color: var(--text); font-size: 13px; }
-  #tokenbar button { padding: 10px 16px; border-radius: 8px; border: none; background: var(--accent2);
-                     color: #fff; cursor: pointer; }
-
-  /* ---------- composer ---------- */
-  form { display: flex; gap: 8px; }
-  textarea { flex: 1; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
-             background: var(--panel); color: var(--text); font-size: 14px; font-family: inherit;
-             resize: none; outline: none; min-height: 48px; max-height: 160px; line-height: 1.4; }
-  textarea:focus { border-color: var(--accent); }
-  #go { padding: 0 22px; border-radius: 12px; border: none; background: var(--accent);
-        color: #fff; font-size: 14px; cursor: pointer; }
-  #go:disabled { opacity: .5; cursor: wait; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jeanette / Companion</title>
+  <link rel="stylesheet" href="/css/terminal.css">
+  <script type="module" src="/js/app.js"></script>
 </head>
 <body>
-  <div id="sidebar">
-    <h1>Jeanette's Companion</h1>
-    <div id="health">connecting&hellip;</div>
-    <div>
-      <label for="char">Character</label>
-      <select id="char" class="sel"><option value="">(raw - no character)</option></select>
+  <header class="topbar" hidden inert>
+    <div class="brand"><strong>JEANETTE</strong><span> / COMPANION</span></div>
+    <nav id="workspaces" aria-label="Workspaces"></nav>
+    <div id="layout-actions" class="segments" aria-label="Chat layout">
+      <button id="toggle-left" aria-controls="library">Library</button>
+      <button id="toggle-right" aria-controls="display">Display</button>
+      <button id="toggle-focus" aria-pressed="false">Focus</button>
     </div>
-    <div>
-      <label for="persona">Persona (you)</label>
-      <select id="persona" class="sel"></select>
-    </div>
-    <details id="inference-panel">
-      <summary>Inference settings</summary>
-      <fieldset id="inference-controls" disabled>
-        <label for="provider-url">API base URL (include /v1 if required)</label>
-        <input id="provider-url" class="sel" type="url" placeholder="https://provider.example/v1">
-        <label for="provider-key">New API key (optional)</label>
-        <input id="provider-key" class="sel" type="password" autocomplete="new-password">
-        <div id="key-state"></div>
-        <label><input id="clear-key" type="checkbox"> Use no API key on save</label>
-        <label for="provider-models">Models from the saved provider</label>
-        <select id="provider-models" class="sel"><option value="">Enter model ID manually</option></select>
-        <div id="model-status" role="status"></div>
-        <label for="provider-model">Model ID</label>
-        <input id="provider-model" class="sel" placeholder="Provider default if blank" autocomplete="off">
-        <button type="button" id="provider-save">Save settings</button>
-        <button type="button" id="provider-test">Test saved connection</button>
-        <div id="inference-status" role="status"></div>
+    <button id="lock">Lock</button>
+  </header>
+  <div id="chat" class="workspace" hidden>
+    <button class="scrim" id="scrim" aria-label="Close side panel" tabindex="-1" hidden></button>
+    <aside id="library" class="panel" aria-label="Conversation library">
+      <h2 class="panel-title"><span>01</span> Conversation library</h2>
+      <div class="section"><button id="new-chat" class="primary wide">+ New conversation</button></div>
+      <details id="identity" open>
+        <summary>Session identity</summary>
+        <div class="section fields">
+          <label>Character<select id="character"></select></label>
+          <label>Persona<select id="persona"></select></label>
+          <small id="binding"></small>
+        </div>
+      </details>
+      <h3 class="section-label">[ Stored conversations ]</h3>
+      <div id="threads" class="section thread-list"></div>
+    </aside>
+    <div id="split-left" class="splitter" role="separator" aria-label="Library width" aria-controls="library" aria-orientation="vertical" tabindex="0"></div>
+    <main class="conversation" aria-labelledby="chat-title">
+      <div class="panel-title transcript-title"><h1 id="chat-title">02 / Transcript</h1><span id="thread-label">NEW SESSION</span></div>
+      <div id="log" tabindex="0" role="region" aria-label="Transcript"><div id="messages"></div></div>
+      <form id="composer" class="composer">
+        <label for="draft" class="section-label">&gt; Input buffer</label>
+        <div class="compose-row"><textarea id="draft" rows="2" placeholder="Write a message…"></textarea><button type="submit" class="primary" id="send">Send ↵</button></div>
+        <div class="composer-hint"><span>Enter: send · Shift+Enter: new line</span><button type="button" id="jump" hidden>↓ Latest</button></div>
+      </form>
+      <p id="announcement" class="sr-only" role="status"></p>
+    </main>
+    <div id="split-right" class="splitter" role="separator" aria-label="Display width" aria-controls="display" aria-orientation="vertical" tabindex="0"></div>
+    <aside id="display" class="panel" aria-label="Character display">
+      <h2 class="panel-title"><span>03</span> Character display</h2>
+      <figure class="character-display"><div id="art-frame"><img id="art" alt="" hidden><span id="art-empty" aria-live="polite">No artwork configured</span></div><figcaption><strong id="display-name">No character selected</strong><div id="tagline"></div></figcaption></figure>
+      <details id="session"><summary>Session readout</summary><div class="section" id="readout"></div></details>
+      <details id="appearance"><summary>Readability</summary><div class="section fields"><label>Transcript text size <output id="text-value"></output><input id="text-size" type="range" min="13" max="21"></label><label class="check"><input id="scanlines" type="checkbox"> Subtle scanlines</label></div></details>
+    </aside>
+  </div>
+  <main id="inference" class="inference-workspace" hidden aria-labelledby="inference-title">
+    <h1 id="inference-title" class="panel-title">Configuration / Inference</h1>
+    <form id="provider-form" class="section">
+      <fieldset id="provider-fields" class="fields" disabled>
+        <legend>[ Saved provider ]</legend>
+        <label>API base URL <input id="provider-url" type="url" required placeholder="https://provider.example/v1"></label>
+        <small>Include /v1 if required. Remote providers require HTTPS.</small>
+        <label>New API key (optional) <input id="provider-key" type="password" autocomplete="new-password"></label>
+        <div id="key-state" class="hint"></div>
+        <label class="check"><input id="clear-key" type="checkbox"> Use no API key on save</label>
+        <label>Models from the saved provider<select id="provider-models"></select></label>
+        <p id="model-status" class="hint" role="status"></p>
+        <label>Model ID<input id="provider-model" placeholder="Provider default if blank" autocomplete="off"></label>
+        <div class="segments"><button class="primary" type="submit">Save settings</button><button type="button" id="provider-test">Test saved connection</button></div>
       </fieldset>
-    </details>
-    <button id="newchat">+ New chat</button>
-    <div id="threads"></div>
-  </div>
-
-  <div id="main">
-    <div id="tokenbar">
-      <input id="tokenin" type="password" placeholder="UI auth token (from .env &rarr; UI_AUTH_TOKEN)">
-      <button id="tokenok">Unlock</button>
-    </div>
-    <div id="log"></div>
-    <form id="f">
-      <textarea id="in" placeholder="Say something&hellip; (Enter to send, Shift+Enter for a new line)"
-                rows="1" autofocus></textarea>
-      <button id="go" type="submit">Send</button>
+      <p id="provider-status" role="status"></p>
     </form>
-  </div>
-
-<script>
-const $ = id => document.getElementById(id);
-const logEl = $('log'), healthEl = $('health'), threadsEl = $('threads');
-let token = localStorage.getItem('jc_token') || '';
-let threadId = null;          // null = next send starts a new thread
-let busy = false;
-let cards = [], personas = [];
-
-/* ---------- helpers ---------- */
-function esc(s){ const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-function fmt(text){  // escape, then *italics* -> <em> (roleplay convention)
-  return esc(text).replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-}
-function add(cls, html){
-  const d = document.createElement('div');
-  d.className = 'msg ' + cls;
-  d.innerHTML = html;
-  logEl.appendChild(d);
-  logEl.scrollTop = logEl.scrollHeight;
-  return d;
-}
-function api(path, opts = {}){
-  return fetch(path, { ...opts, headers: { 'Content-Type': 'application/json',
-                                           'X-Auth-Token': token, ...(opts.headers||{}) } })
-    .then(async r => {
-      if (r.status === 401) { showTokenBar(); throw new Error('token rejected or missing'); }
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
-      return d;
-    });
-}
-function showTokenBar(){ $('tokenbar').classList.add('show'); $('tokenin').focus(); }
-
-/* ---------- boot ---------- */
-async function refreshHealth(){
-  try {
-    const h = await (await fetch('/health')).json();
-    healthEl.textContent = `${h.inference_target.replace('http://','')} | key: ${h.key_source}`;
-  } catch { healthEl.textContent = 'server unreachable'; }
-}
-async function refreshCharacters(){
-  try {
-    const d = await api('/api/characters');
-    cards = d.cards || [];
-    $('char').innerHTML = '<option value="">(raw - no character)</option>' +
-      cards.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
-    (d.errors||[]).forEach(e => add('err', 'card error: ' + esc(e)));
-  } catch (e) { if (e.message.includes('token')) return; add('err', esc(e.message)); }
-}
-async function refreshPersonas(){
-  try {
-    const d = await api('/api/personas');
-    personas = d.personas || [];
-    $('persona').innerHTML = personas.map(p =>
-      `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  } catch (e) { if (e.message.includes('token')) return; add('err', esc(e.message)); }
-}
-async function refreshThreads(){
-  try {
-    const d = await api('/api/threads');
-    threadsEl.innerHTML = '';
-    (d.threads || []).slice().reverse().forEach(t => {
-      const b = document.createElement('button');
-      b.className = 'thread' + (t.thread_id === threadId ? ' active' : '') + (t.ok ? '' : ' bad');
-      if (t.ok) {
-        b.innerHTML = `${esc(t.character_id)} <span class="meta">&middot; ${t.message_count} msgs<br>${esc(t.updated_at)}</span>`;
-        b.onclick = () => openThread(t.thread_id);
-      } else {
-        b.textContent = t.thread_id + ' (unreadable)';
-      }
-      threadsEl.appendChild(b);
-    });
-  } catch (e) { if (e.message.includes('token')) return; }
-}
-async function openThread(id){
-  try {
-    const d = await api('/api/threads/' + encodeURIComponent(id));
-    threadId = id;
-    logEl.innerHTML = '';
-    add('sys', `thread ${esc(id)} &middot; character: ${esc(d.meta.character_id)} &middot; ${d.messages.length} messages`);
-    d.messages.forEach(m => add(m.role === 'user' ? 'user' : 'bot', fmt(m.content)));
-    refreshThreads();
-  } catch (e) { add('err', esc(e.message)); }
-}
-
-/* ---------- inference settings ---------- */
-function showProvider(settings){
-  $('provider-url').value = settings.base_url;
-  $('provider-model').value = settings.model || '';
-  $('provider-key').value = '';
-  $('clear-key').checked = false;
-  $('key-state').textContent = settings.key_saved ? 'Key saved for this URL only.' :
-    settings.key_configured ? 'Using a legacy key for this URL only.' : 'No API key configured.';
-}
-async function discoverModels(){
-  const dropdown = $('provider-models');
-  dropdown.replaceChildren(new Option('Enter model ID manually', ''));
-  $('model-status').textContent = 'Discovering models…';
-  try {
-    const {models} = await api('/api/inference/models');
-    const ids = new Set(models.map(m => m?.id).filter(id => typeof id === 'string' && id.trim()));
-    ids.forEach(id => dropdown.add(new Option(id, id)));
-    dropdown.value = ids.has($('provider-model').value) ? $('provider-model').value : '';
-    $('model-status').textContent = ids.size ? '' : 'No models found. Enter a model ID manually.';
-  } catch {
-    $('model-status').textContent = 'Model discovery unavailable. Enter a model ID manually.';
-  }
-}
-async function loadProvider(){
-  $('inference-controls').disabled = true;
-  try {
-    showProvider(await api('/api/settings/inference'));
-    $('inference-status').textContent = '';
-    await discoverModels();
-    $('inference-controls').disabled = false;
-  } catch (e) { $('inference-status').textContent = e.message; }
-}
-$('provider-models').onchange = () => {
-  $('provider-model').value = $('provider-models').value;
-  if (!$('provider-models').value) $('provider-model').focus();
-};
-$('provider-url').oninput = () => { $('provider-key').value = ''; };
-$('provider-save').onclick = async () => {
-  const body = {base_url: $('provider-url').value, model: $('provider-model').value};
-  if ($('clear-key').checked) body.api_key = '';
-  else if ($('provider-key').value) body.api_key = $('provider-key').value;
-  $('inference-controls').disabled = true;
-  $('inference-status').textContent = 'Saving…';
-  try {
-    showProvider(await api('/api/settings/inference', {method: 'PUT', body: JSON.stringify(body)}));
-    $('inference-status').textContent = 'Saved.';
-    refreshHealth();
-    await discoverModels();
-  } catch (e) { $('inference-status').textContent = e.message; }
-  finally { $('inference-controls').disabled = false; }
-};
-$('provider-test').onclick = async () => {
-  $('inference-controls').disabled = true;
-  $('inference-status').textContent = 'Testing saved connection…';
-  try {
-    const result = await api('/api/settings/inference/test', {method: 'POST'});
-    $('inference-status').textContent = result.checked === 'chat' ? 'Chat reply received.' : 'Model list received.';
-  } catch (e) { $('inference-status').textContent = e.message; }
-  finally { $('inference-controls').disabled = false; }
-};
-
-/* ---------- sending ---------- */
-async function send(){
-  const text = $('in').value.trim();
-  if (!text || busy) return;
-  const charId = $('char').value;
-  $('in').value = ''; $('in').style.height = '';
-  busy = true; $('go').disabled = true;
-  add('user', fmt(text));
-  const typing = add('typing', '&hellip;');
-  try {
-    let d;
-    if (charId) {
-      d = await api('/api/chat', { method: 'POST', body: JSON.stringify({
-        character_id: charId, persona_id: $('persona').value || null,
-        thread_id: threadId, messages: [{ role: 'user', content: text }],
-        max_tokens: 1024 }) });
-      threadId = d.thread_id;
-      const reply = d.response?.choices?.[0]?.message?.content?.trim();
-      typing.remove();
-      if (reply) add('bot', fmt(reply));
-      refreshThreads();
-    } else {
-      // raw mode: keep a local history like the old UI
-      rawHistory.push({ role: 'user', content: text });
-      d = await api('/api/chat', { method: 'POST',
-        body: JSON.stringify({ messages: rawHistory, max_tokens: 512 }) });
-      const reply = d.choices?.[0]?.message?.content?.trim() || '';
-      typing.remove();
-      add('bot', fmt(reply));
-      rawHistory.push({ role: 'assistant', content: reply });
-    }
-  } catch (e) {
-    typing.remove();
-    add('err', esc(e.message));
-  }
-  busy = false; $('go').disabled = false; $('in').focus();
-}
-let rawHistory = [];
-
-/* ---------- events ---------- */
-$('f').addEventListener('submit', e => { e.preventDefault(); send(); });
-$('in').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-});
-$('in').addEventListener('input', function(){
-  this.style.height = 'auto';
-  this.style.height = Math.min(this.scrollHeight, 160) + 'px';
-});
-$('newchat').onclick = () => {
-  threadId = null; rawHistory = [];
-  logEl.innerHTML = '';
-  add('sys', 'new chat - the next message starts a fresh thread');
-  refreshThreads();
-};
-$('tokenok').onclick = () => {
-  token = $('tokenin').value.trim();
-  if (!token) return;
-  localStorage.setItem('jc_token', token);
-  $('tokenbar').classList.remove('show');
-  boot();
-};
-
-async function boot(){
-  refreshHealth();
-  await Promise.all([refreshCharacters(), refreshPersonas(), refreshThreads(), loadProvider()]);
-  if (!cards.length && !threadId) add('sys', 'connected. pick a character or paste a raw message below.');
-}
-if (!token) showTokenBar(); else boot();
-setInterval(refreshHealth, 30000);
-</script>
+  </main>
+  <section id="locked" class="locked" aria-labelledby="unlock-title" hidden>
+    <form id="unlock-form" class="unlock fields">
+      <span class="section-label">[ Local console ]</span>
+      <h1 id="unlock-title">Session locked</h1>
+      <p class="hint">Enter your UI_AUTH_TOKEN. It is kept for this browser tab only.</p>
+      <label>UI auth token<input id="token" type="password" autocomplete="off" required></label>
+      <button id="unlock-button" type="submit" class="primary">Unlock</button><p id="auth-status" role="status"></p>
+    </form>
+  </section>
+  <footer class="statusbar" aria-label="Application status"><span id="health">Backend: checking</span><span id="provider-indicator">Provider: not verified</span><span id="model-indicator">Model: —</span><span id="generation-indicator">Idle</span><span id="pref-status" role="status" hidden></span><span id="version">COMPANION</span></footer>
 </body>
 </html>

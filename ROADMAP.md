@@ -7,6 +7,7 @@
 | M0-A | Foundation: structure, git, config, docs, venv | **Done** | completed 2026-12-01 |
 | M0-B | Server + Inference: FastAPI, inference client, context test | **Done (context test pending)** | server + client done; incremental context test still open |
 | M1 | Character & Basic Conversation | **Done** | M1-A core + M1-B routers + M1-C batch 1 (settings editing); 2026-12-04 |
+| M1.2 | Companion Interface, Customization and Character Studio | In progress | See [batch plan and persistence contracts](docs/M1.2.md). |
 | M2 | Memory System | Pending | |
 | M3 | Voice (STT + TTS) | Pending | |
 | M4 | Browser & Tools | Pending | |

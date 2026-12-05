@@ -1,0 +1,105 @@
+import {$, createApi} from './api.js';
+import {createLayout} from './layout.js';
+import {createChat} from './chat.js';
+import {createInference} from './inference.js';
+
+const storageKey = 'jc_session_token';
+const header = document.querySelector('.topbar');
+let active, attempt;
+try { localStorage.removeItem('jc_token'); } catch { /* Storage access is optional. */ }
+function storedToken() { try { return sessionStorage.getItem(storageKey) || ''; } catch { return ''; } }
+function storeToken(value) {
+  try {
+    if (value) sessionStorage.setItem(storageKey, value);
+    else sessionStorage.removeItem(storageKey);
+  } catch { /* Use the in-memory session when storage is unavailable. */ }
+}
+function value(id, text) { $(id).textContent = text; }
+function lock(message = '') {
+  attempt?.abort(); active?.abort(); attempt = active = null;
+  storeToken('');
+  header.inert = true; header.hidden = true;
+  for (const id of ['chat', 'inference']) $(id).hidden = true;
+  $('workspaces').replaceChildren();
+  $('locked').hidden = false; $('unlock-button').disabled = false; $('token').value = '';
+  value('auth-status', message); value('provider-indicator', 'Provider: not verified');
+  value('model-indicator', 'Model: —'); value('generation-indicator', 'Idle');
+  $('token').focus();
+}
+async function unlock(token) {
+  attempt?.abort();
+  const controller = attempt = new AbortController(), {signal} = controller;
+  $('locked').hidden = false; $('unlock-button').disabled = true;
+  value('auth-status', 'Checking token…');
+  const request = createApi(token, () => {
+    if (!signal.aborted) lock('Token rejected or missing.');
+  });
+  try { await request('/api/personas', {signal}); }
+  catch (error) {
+    if (!signal.aborted) lock(`Could not unlock: ${error.message}`);
+    return;
+  }
+  if (signal.aborted) return;
+  active = controller; attempt = null;
+  storeToken(token); $('token').value = '';
+  $('locked').hidden = true; header.hidden = false; header.inert = false;
+  const layout = createLayout(request, signal);
+  let configuredModel = '', returnedModel = '';
+  function updateModel() {
+    value('model-indicator', returnedModel ? `Model: ${returnedModel} (last reply)` :
+      configuredModel ? `Model: ${configuredModel} (configured)` : 'Model: provider default');
+  }
+  const onTest = text => value('provider-indicator', `Provider: ${text}`);
+  const chat = createChat(request, signal, {
+    closeDrawer: layout.closeDrawer,
+    onGeneration: busy => value('generation-indicator', busy ? 'Waiting for response' : 'Idle'),
+    onReply: model => { returnedModel = model; updateModel(); onTest('chat verified'); }
+  });
+  const inference = createInference(request, signal, {
+    onSettings: model => { if (model !== configuredModel) returnedModel = ''; configuredModel = model; updateModel(); },
+    onTest
+  });
+  const workspaces = [
+    {id: 'chat', name: 'Chat', focus: 'draft'},
+    {id: 'inference', name: 'Inference', load: inference.load}
+  ];
+  function select(id, focus = false) {
+    layout.closeDrawer(false);
+    for (const entry of workspaces) {
+      $(entry.id).hidden = entry.id !== id;
+      entry.button.setAttribute('aria-current', String(entry.id === id));
+      if (entry.id === id) {
+        entry.load?.();
+        if (focus && entry.id === 'chat') $(entry.focus).focus();
+      }
+    }
+    $('layout-actions').hidden = id !== 'chat';
+  }
+  for (const entry of workspaces) {
+    const button = entry.button = document.createElement('button');
+    button.textContent = entry.name; button.setAttribute('aria-controls', entry.id);
+    button.onclick = () => select(entry.id, true); $('workspaces').append(button);
+  }
+  select('chat'); $('draft').focus(); layout.load(); chat.load(); inference.load();
+}
+$('unlock-form').onsubmit = event => {
+  event.preventDefault();
+  const token = $('token').value.trim();
+  if (token && !$('unlock-button').disabled) unlock(token);
+};
+$('lock').onclick = () => lock();
+async function health() {
+  try {
+    const response = await fetch('/health', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
+    if (!response.ok) throw new Error();
+    const info = await response.json();
+    if (info.status !== 'ok') throw new Error();
+    value('health', 'Backend: online'); value('version', `COMPANION ${info.version || ''}`);
+  } catch { value('health', 'Backend: unreachable'); }
+}
+health(); setInterval(health, 30000);
+{
+  const token = storedToken();
+  if (token) { header.hidden = true; unlock(token); }
+  else lock();
+}

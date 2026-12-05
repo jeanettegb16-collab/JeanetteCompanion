@@ -1,0 +1,36 @@
+export const $ = id => document.getElementById(id);
+
+export class ApiError extends Error {
+  constructor(status, detail) {
+    super(detail); this.status = status;
+  }
+}
+
+export function createApi(token, onUnauthorized) {
+  return async function request(path, {method = 'GET', body, signal, raster = false} = {}) {
+    // All URLs are app-owned paths; no caller may send credentials off-origin.
+    if (!path.startsWith('/api/') || new URL(path, location.href).origin !== location.origin) {
+      throw new Error('Invalid API path');
+    }
+    const headers = {'X-Auth-Token': token};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetch(path, {method, signal, headers, redirect: 'error', cache: 'no-store',
+      body: body === undefined ? undefined : JSON.stringify(body)});
+    if (response.status === 401) {
+      onUnauthorized();
+      throw new ApiError(401, 'Token rejected or missing');
+    }
+    if (raster && response.ok) {
+      const type = response.headers.get('content-type')?.split(';')[0];
+      if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/avif'].includes(type)) {
+        throw new Error('Unsupported display artwork format');
+      }
+      return response.blob();
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) {
+      throw new ApiError(response.status, typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    }
+    return data;
+  };
+}
