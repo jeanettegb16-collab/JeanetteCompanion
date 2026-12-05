@@ -22,6 +22,11 @@
   label { font-size: 11px; color: var(--dim); display: block; margin-bottom: 3px; }
   #newchat { padding: 10px; border-radius: 8px; border: none; background: var(--accent);
              color: #fff; font-size: 13px; cursor: pointer; }
+  #inference-panel summary { cursor: pointer; font-size: 13px; }
+  #inference-controls { border: 0; padding: 0; margin: 0; min-width: 0;
+                        display: grid; gap: 6px; margin-top: 8px; }
+  #key-state, #inference-status, #model-status { font-size: 11px; color: var(--dim);
+                                               overflow-wrap: anywhere; }
   #threads { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
   .thread { padding: 8px 10px; border-radius: 8px; font-size: 12px; cursor: pointer;
             border: 1px solid transparent; color: var(--text); background: none; text-align: left; }
@@ -73,6 +78,25 @@
       <label for="persona">Persona (you)</label>
       <select id="persona" class="sel"></select>
     </div>
+    <details id="inference-panel">
+      <summary>Inference settings</summary>
+      <fieldset id="inference-controls" disabled>
+        <label for="provider-url">API base URL (include /v1 if required)</label>
+        <input id="provider-url" class="sel" type="url" placeholder="https://provider.example/v1">
+        <label for="provider-key">New API key (optional)</label>
+        <input id="provider-key" class="sel" type="password" autocomplete="new-password">
+        <div id="key-state"></div>
+        <label><input id="clear-key" type="checkbox"> Use no API key on save</label>
+        <label for="provider-models">Models from the saved provider</label>
+        <select id="provider-models" class="sel"><option value="">Enter model ID manually</option></select>
+        <div id="model-status" role="status"></div>
+        <label for="provider-model">Model ID</label>
+        <input id="provider-model" class="sel" placeholder="Provider default if blank" autocomplete="off">
+        <button type="button" id="provider-save">Save settings</button>
+        <button type="button" id="provider-test">Test saved connection</button>
+        <div id="inference-status" role="status"></div>
+      </fieldset>
+    </details>
     <button id="newchat">+ New chat</button>
     <div id="threads"></div>
   </div>
@@ -175,6 +199,67 @@ async function openThread(id){
   } catch (e) { add('err', esc(e.message)); }
 }
 
+/* ---------- inference settings ---------- */
+function showProvider(settings){
+  $('provider-url').value = settings.base_url;
+  $('provider-model').value = settings.model || '';
+  $('provider-key').value = '';
+  $('clear-key').checked = false;
+  $('key-state').textContent = settings.key_saved ? 'Key saved for this URL only.' :
+    settings.key_configured ? 'Using a legacy key for this URL only.' : 'No API key configured.';
+}
+async function discoverModels(){
+  const dropdown = $('provider-models');
+  dropdown.replaceChildren(new Option('Enter model ID manually', ''));
+  $('model-status').textContent = 'Discovering models…';
+  try {
+    const {models} = await api('/api/inference/models');
+    const ids = new Set(models.map(m => m?.id).filter(id => typeof id === 'string' && id.trim()));
+    ids.forEach(id => dropdown.add(new Option(id, id)));
+    dropdown.value = ids.has($('provider-model').value) ? $('provider-model').value : '';
+    $('model-status').textContent = ids.size ? '' : 'No models found. Enter a model ID manually.';
+  } catch {
+    $('model-status').textContent = 'Model discovery unavailable. Enter a model ID manually.';
+  }
+}
+async function loadProvider(){
+  $('inference-controls').disabled = true;
+  try {
+    showProvider(await api('/api/settings/inference'));
+    $('inference-status').textContent = '';
+    await discoverModels();
+    $('inference-controls').disabled = false;
+  } catch (e) { $('inference-status').textContent = e.message; }
+}
+$('provider-models').onchange = () => {
+  $('provider-model').value = $('provider-models').value;
+  if (!$('provider-models').value) $('provider-model').focus();
+};
+$('provider-url').oninput = () => { $('provider-key').value = ''; };
+$('provider-save').onclick = async () => {
+  const body = {base_url: $('provider-url').value, model: $('provider-model').value};
+  if ($('clear-key').checked) body.api_key = '';
+  else if ($('provider-key').value) body.api_key = $('provider-key').value;
+  $('inference-controls').disabled = true;
+  $('inference-status').textContent = 'Saving…';
+  try {
+    showProvider(await api('/api/settings/inference', {method: 'PUT', body: JSON.stringify(body)}));
+    $('inference-status').textContent = 'Saved.';
+    refreshHealth();
+    await discoverModels();
+  } catch (e) { $('inference-status').textContent = e.message; }
+  finally { $('inference-controls').disabled = false; }
+};
+$('provider-test').onclick = async () => {
+  $('inference-controls').disabled = true;
+  $('inference-status').textContent = 'Testing saved connection…';
+  try {
+    const result = await api('/api/settings/inference/test', {method: 'POST'});
+    $('inference-status').textContent = result.checked === 'chat' ? 'Chat reply received.' : 'Model list received.';
+  } catch (e) { $('inference-status').textContent = e.message; }
+  finally { $('inference-controls').disabled = false; }
+};
+
 /* ---------- sending ---------- */
 async function send(){
   const text = $('in').value.trim();
@@ -239,7 +324,7 @@ $('tokenok').onclick = () => {
 
 async function boot(){
   refreshHealth();
-  await Promise.all([refreshCharacters(), refreshPersonas(), refreshThreads()]);
+  await Promise.all([refreshCharacters(), refreshPersonas(), refreshThreads(), loadProvider()]);
   if (!cards.length && !threadId) add('sys', 'connected. pick a character or paste a raw message below.');
 }
 if (!token) showTokenBar(); else boot();

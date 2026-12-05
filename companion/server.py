@@ -1,9 +1,8 @@
 """
 FastAPI application factory for Jeanette's Companion (M1-B).
 
-Thin by design: builds the inference client, registers the routers,
-keeps /health and the static UI mount. All endpoint logic lives in
-companion/routers/ - this file owns no routes except /health.
+Thin by design: builds the active inference client, registers routers,
+and keeps /health, model discovery, and the static UI mount.
 
 Endpoints (routers):
   POST /api/chat                 - raw passthrough OR character mode (routers/chat.py)
@@ -27,7 +26,8 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 
 from companion.config import load_config, get_project_root
-from companion.core.inference import InferenceClient, InferenceError
+from companion.core.inference import InferenceError
+from companion.core.inference_settings import InferenceSettings
 from companion.routers.chat import create_chat_router
 from companion.routers.characters import create_characters_router
 from companion.routers.common import make_auth_dependency as make_check
@@ -40,7 +40,13 @@ log = logging.getLogger("companion.server")
 
 def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     config = config or load_config()
-    client = client or InferenceClient(config)
+    inference = InferenceSettings(config) if client is None else None
+    if inference is not None:
+        client = inference
+
+    def current_client():
+        return inference.client if inference is not None else client
+
     token = config.get("env", {}).get("ui_auth_token") or ""
 
     @asynccontextmanager
@@ -49,8 +55,8 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
         client.load_key()
         log.info(
             "Server ready. Inference target: %s | key: %s",
-            client.base_url,
-            client.key_source,
+            current_client().base_url,
+            current_client().key_source,
         )
         if not token.strip():
             log.warning("UI_AUTH_TOKEN is missing or blank - protected API requests will be denied")
@@ -64,18 +70,19 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     app.include_router(create_chat_router(config, client))
     app.include_router(create_characters_router(config))
     app.include_router(create_personas_router(config))
-    app.include_router(create_settings_router(config))
+    app.include_router(create_settings_router(config, inference=inference))
     app.include_router(create_threads_router(config))
 
     @app.get("/health")
     def health():
+        active = current_client()
         return {
             "status": "ok",
             "server": f"{config['env']['host']}:{config['env']['port']}",
             "inference_mode": config["inference"]["mode"],
-            "inference_target": client.base_url,
-            "key_available": client.key_available,
-            "key_source": client.key_source,
+            "inference_target": active.base_url,
+            "key_available": active.key_available,
+            "key_source": active.key_source,
         }
 
     @app.get("/api/inference/models")

@@ -44,6 +44,7 @@ class KeyFileError(InferenceError):
 
 class InferenceClient:
     def __init__(self, config: dict, studio_auth_dir: Optional[str] = None):
+        self._configured = False
         inf = config["inference"]
         if inf.get("mode") != "explicit":
             raise InferenceError(
@@ -64,6 +65,16 @@ class InferenceClient:
 
         self._key: Optional[str] = None
         self._key_source: Optional[str] = None  # log-safe description (file name only)
+
+    @classmethod
+    def for_provider(cls, base_url: str, key: Optional[str]):
+        """Use only this provider's credential; never consult legacy key sources."""
+        client = cls.__new__(cls)
+        client.base_url = base_url
+        client._configured = True
+        client._key = key or None
+        client._key_source = "server settings" if key else None
+        return client
 
     # ------------------------------------------------------------------ key
     @property
@@ -93,7 +104,7 @@ class InferenceClient:
             r = httpx.get(
                 f"{self.base_url}/models",
                 headers={"Authorization": f"Bearer {key}"},
-                timeout=5,
+                timeout=5, follow_redirects=False, trust_env=False,
             )
             return r.status_code == 200
         except httpx.HTTPError:
@@ -101,6 +112,8 @@ class InferenceClient:
 
     def load_key(self) -> bool:
         """Resolve the API key. Returns True on success. Safe to call repeatedly."""
+        if self._configured:
+            return self.key_available
         # 1. PRIMARY: explicit file from .env
         if self._key_file:
             try:
@@ -146,14 +159,33 @@ class InferenceClient:
         return {"Authorization": f"Bearer {self._key}"} if self._key else {}
 
     # ------------------------------------------------------------------ api
+    def _request(self, method: str, path: str, timeout: int, **kwargs):
+        try:
+            return httpx.request(method, f"{self.base_url}/{path}", headers=self._headers(),
+                                 timeout=timeout, follow_redirects=False, trust_env=False, **kwargs)
+        except (httpx.HTTPError, ValueError):
+            raise InferenceError("Could not reach the inference provider") from None
+
+    @staticmethod
+    def _response(response) -> dict:
+        if response.status_code in (401, 403):
+            raise InferenceError(f"Provider authentication failed (HTTP {response.status_code})")
+        if not response.is_success:
+            raise InferenceError(f"Inference provider returned HTTP {response.status_code}")
+        try:
+            result = response.json()
+        except ValueError:
+            raise InferenceError("Inference provider did not return valid JSON") from None
+        if not isinstance(result, dict):
+            raise InferenceError("Inference provider returned an unexpected response")
+        return result
+
     def models(self) -> list:
-        r = httpx.get(f"{self.base_url}/models", headers=self._headers(), timeout=10)
-        if r.status_code == 401:
-            raise InferenceError(
-                "Authentication failed (HTTP 401). Check API_KEY_FILE in .env."
-            )
-        r.raise_for_status()
-        return r.json().get("data", [])
+        result = self._response(self._request("GET", "models", 10))
+        models = result.get("data")
+        if not isinstance(models, list):
+            raise InferenceError("Inference provider did not return a model list")
+        return models
 
     def chat(
         self,
@@ -161,11 +193,10 @@ class InferenceClient:
         model: Optional[str] = None,
         max_tokens: int = 512,
         temperature: float = 0.7,
+        *, timeout: int = 300,
     ) -> dict:
-        if not self.key_available and not self.load_key():
-            raise InferenceError(
-                "No API key available. Set API_KEY_FILE in .env or enable discovery."
-            )
+        if not self.key_available and not self._configured:
+            self.load_key()
         payload = {
             "messages": messages,
             "max_tokens": max_tokens,
@@ -174,23 +205,11 @@ class InferenceClient:
         if model:
             payload["model"] = model
 
-        def _post():
-            return httpx.post(
-                f"{self.base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=300,
-            )
-
-        r = _post()
-        if r.status_code == 401:
-            # Key may have rotated (Studio restart): re-resolve once and retry.
+        r = self._request("POST", "chat/completions", timeout, json=payload)
+        if r.status_code == 401 and not self._configured:
+            # Legacy Studio key may have rotated. Re-resolve for the same URL.
             self._key = None
+            self._key_source = None
             if self.load_key():
-                r = _post()
-        if r.status_code == 401:
-            raise InferenceError(
-                "Authentication failed (HTTP 401). Check API_KEY_FILE in .env."
-            )
-        r.raise_for_status()
-        return r.json()
+                r = self._request("POST", "chat/completions", timeout, json=payload)
+        return self._response(r)

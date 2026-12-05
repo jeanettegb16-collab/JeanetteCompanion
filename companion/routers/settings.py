@@ -9,11 +9,12 @@ Endpoints (all require X-Auth-Token, like every other /api router):
   POST /api/prompt/preview              EXACT prompt assembly for a character+persona
   GET  /api/settings/backups            list restorable config backups
   POST /api/settings/restore            restore one backup (itself reversible)
+  GET/PUT /api/settings/inference        read/update the active provider
+  POST /api/settings/inference/test    test the saved provider
 
-All writes go through companion.core.settings. Validation reuses the
-existing card/persona validators, so the API can never put a file in a
-state the loaders would reject. A failed validation or write leaves the
-original file intact. No credentials appear in requests or responses.
+Writes use the shared atomic settings helper. Card and persona settings
+reuse the same validators as their loaders. Inference keys are write-only;
+no settings response includes a credential.
 
 The preview endpoint calls the same functions the chat router uses
 (core.prompt.load_system_prompt / build_system_layers / assemble_messages),
@@ -25,16 +26,17 @@ Interface: create_settings_router(config, cards_dir=None, personas_dir=None,
 """
 
 import os
-from typing import Optional
+from typing import Any, Optional
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from companion.core import characters as C
 from companion.core import personas as P
 from companion.core import prompt as PR
 from companion.core import settings as S
+from companion.core.inference import InferenceError
 from companion.routers.common import make_auth_dependency
 
 
@@ -86,9 +88,31 @@ def _yaml_write_path(root: str, file_id: str) -> str:
 
 
 def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
-                           backups_dir=None, system_prompt_path=None) -> APIRouter:
+                           backups_dir=None, system_prompt_path=None, inference=None) -> APIRouter:
     auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["settings"], dependencies=[Depends(auth)])
+    if inference is not None:
+        @router.get("/settings/inference")
+        def get_inference():
+            return inference.get()
+
+        @router.put("/settings/inference")
+        def put_inference(body: Any = Body(...)):
+            # Validate manually so an invalid request cannot echo a key in a 422.
+            try:
+                return inference.update(body)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
+            except InferenceError as e:
+                raise HTTPException(status_code=500, detail=str(e)) from None
+
+        @router.post("/settings/inference/test")
+        def test_inference():
+            try:
+                return inference.test_connection()
+            except InferenceError as e:
+                raise HTTPException(status_code=502, detail=str(e)) from None
+
     sp_path = system_prompt_path or PR.DEFAULT_SYSTEM_PROMPT_PATH
     sp_dir, sp_name = os.path.split(sp_path)
 
