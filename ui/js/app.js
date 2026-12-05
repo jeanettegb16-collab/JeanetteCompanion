@@ -19,7 +19,7 @@ function lock(message = '') {
   attempt?.abort(); active?.abort(); attempt = active = null;
   storeToken('');
   header.inert = true; header.hidden = true;
-  for (const id of ['chat', 'inference']) $(id).hidden = true;
+  for (const id of ['chat', 'inference', 'appearance-workspace']) $(id).hidden = true;
   $('workspaces').replaceChildren();
   $('locked').hidden = false; $('unlock-button').disabled = false; $('token').value = '';
   value('auth-status', message); value('provider-indicator', 'Provider: not verified');
@@ -61,7 +61,8 @@ async function unlock(token) {
   });
   const workspaces = [
     {id: 'chat', name: 'Chat', focus: 'draft'},
-    {id: 'inference', name: 'Inference', load: inference.load}
+    {id: 'inference', name: 'Inference', load: inference.load},
+    {id: 'appearance-workspace', name: 'Appearance'}
   ];
   function select(id, focus = false) {
     layout.closeDrawer(false);

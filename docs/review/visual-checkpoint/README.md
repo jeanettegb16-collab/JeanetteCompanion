@@ -1,0 +1,7 @@
+# M1.2 visual checkpoint
+
+[Populated desktop, 1920×1032](00-desktop-1920.png) · [Ember and resized sidebars](02-desktop-1280-resized.png) · [Full-width focus](03-desktop-1280-focus.png) · [Appearance controls](07-appearance-workspace.png)
+
+The source declaration mapping is in `ui/css/seraphis-reference.css`: Seraphis dossier shell → panel gradients and bright top edge; profile portrait → offset double frame and eight corner gradients; `.sb-msghead` → inset metadata strip and double left rule; `.sb-rule` → ANSI-style pattern; `.sb-statusbar` → inverted measured status. The original profile content and selectors are not shipped. VT323 is bundled with its upstream SIL OFL notice. The Oracle captures inform the compact workspace row and readout only.
+
+Matched-size pixel comparison against the two supplied 1920×1032 files (5px grid, dark pixels defined as R<32 G<40 B<40): the original Companion had 450 green-dominant dark samples and 61,045 blue-dominant ones; the Seraphis reference had 55,926 green and 1,599 blue; the checkpoint render has 62,453 green and 16 blue. This checks the broad palette shift, not visual equivalence: the reference is a profile page with different art and placement. The browser suite checks conversation width, focus, independent scroll, full-color portrait center pixels and persisted custom color retention when explicitly applying Seraphis. A human side-by-side quality check remains useful.

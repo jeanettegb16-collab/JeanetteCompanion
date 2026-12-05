@@ -6,6 +6,7 @@
   <title>Jeanette / Companion</title>
   <link rel="stylesheet" href="/css/terminal.css">
   <link rel="stylesheet" href="/css/seraphis.css">
+  <link rel="stylesheet" href="/css/seraphis-reference.css">
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
@@ -51,7 +52,7 @@
       <h2 class="panel-title"><span>03</span> Character dossier</h2>
       <figure class="character-display"><div id="art-frame"><img id="art" alt="" hidden><span id="art-empty" aria-live="polite">No artwork configured</span></div><figcaption><strong id="display-name">No character selected</strong><div id="tagline"></div></figcaption></figure>
       <details id="session"><summary>Session readout</summary><div class="section" id="readout"></div></details>
-      <details id="appearance"><summary>Appearance / readout</summary><div class="section fields"><label>Palette<select id="palette"><option value="seraphis">Seraphis / tide</option><option value="ember">Ember / dusk</option><option value="readable">High readability</option></select></label><label>Avatar size<input type="range" id="avatar_size" min="32" max="72"></label><label>Reading width<input type="range" id="measure" min="52" max="120"></label><label class="check"><input type="checkbox" id="effects"> Decorative lighting</label><label class="check"><input type="checkbox" id="timestamps"> Message timestamps</label><label>Transcript text size <output id="text-value"></output><input id="text-size" type="range" min="13" max="21"></label><label class="check"><input id="scanlines" type="checkbox"> Subtle scanlines</label></div></details>
+      <details id="appearance"><summary>Appearance / readout</summary><div class="section fields"><label>Palette<select id="palette"><option value="seraphis">Seraphis BBS</option><option value="ember">Ember / dusk</option><option value="amber">Amber phosphor</option><option value="cyan">Cyan phosphor</option><option value="mono">Monochrome</option><option value="custom">Custom</option><option value="readable">High readability</option></select></label><label>Avatar size<input type="range" id="avatar_size" min="32" max="72"></label><label>Conversation width (%)<input type="range" id="measure" min="55" max="100"></label><label class="check"><input type="checkbox" id="effects"> Decorative lighting</label><label class="check"><input type="checkbox" id="timestamps"> Message timestamps</label><label>Transcript text size <output id="text-value"></output><input id="text-size" type="range" min="13" max="21"></label><label class="check"><input id="scanlines" type="checkbox"> Subtle scanlines</label></div></details>
     </aside>
   </div>
   <main id="inference" class="inference-workspace" hidden aria-labelledby="inference-title">
@@ -71,6 +72,10 @@
       </fieldset>
       <p id="provider-status" role="status"></p>
     </form>
+  </main>
+  <main id="appearance-workspace" class="inference-workspace" hidden aria-labelledby="appearance-title">
+    <h1 id="appearance-title" class="panel-title">Configuration / Appearance</h1>
+    <div class="section appearance-config" id="appearance-config"></div>
   </main>
   <section id="locked" class="locked" aria-labelledby="unlock-title" hidden>
     <form id="unlock-form" class="unlock fields">

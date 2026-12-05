@@ -1,6 +1,7 @@
 import {$} from './api.js';
+import {appearanceDefaults, createAppearance} from './appearance.js';
 
-const defaults = {left: 18, right: 18, library: true, display: true, focus: false,
+const defaults = {...appearanceDefaults, left: 18, right: 18, library: true, display: true, focus: false,
   identity: true, session: false, appearance: false, palette: "seraphis", effects: true, timestamps: false, avatar_size: 44, measure: 82, text_size: 15, scanlines: false};
 const path = '/api/settings/preferences';
 const narrow = matchMedia('(max-width: 1000px)');
@@ -9,6 +10,7 @@ const groups = ['identity', 'session', 'appearance'];
 
 export function createLayout(request, signal) {
   let prefs = {...defaults}, drawer = null, returnFocus, canSave = false, changed = {}, tail = Promise.resolve();
+  const appearance = createAppearance(signal, change, () => prefs);
   function closeDrawer(restore = true) {
     if (!drawer) return;
     drawer = null;
@@ -37,8 +39,9 @@ export function createLayout(request, signal) {
     root.dataset.effects = prefs.effects && prefs.palette !== 'readable' ? 'on' : 'off';
     root.dataset.timestamps = prefs.timestamps;
     root.style.setProperty('--avatar-size', `${prefs.avatar_size}px`);
-    root.style.setProperty('--measure', `${prefs.measure}ch`);
-    for (const id of ['palette', 'avatar_size', 'measure']) $(id).value = prefs[id];
+    appearance.render();
+    for (const id of ['palette', 'avatar_size']) $(id).value = prefs[id];
+    $('measure').value = prefs.width;
     for (const id of ['effects', 'timestamps']) $(id).checked = prefs[id];
     document.body.classList.toggle('scanlines', prefs.scanlines && root.dataset.effects === 'on');
     $('text-size').value = prefs.text_size;
@@ -126,10 +129,12 @@ export function createLayout(request, signal) {
   });
   on($('text-size'), 'input', () => { prefs.text_size = Number($('text-size').value); render(); });
   on($('text-size'), 'change', () => save({text_size: prefs.text_size}));
-  for (const id of ['avatar_size', 'measure']) {
+  for (const id of ['avatar_size']) {
     on($(id), 'input', () => { prefs[id] = Number($(id).value); render(); });
     on($(id), 'change', () => save({[id]: prefs[id]}));
   }
+  on($('measure'), 'input', () => { prefs.width = Number($('measure').value); render(); });
+  on($('measure'), 'change', () => save({width: prefs.width}));
   on($('palette'), 'change', () => change({palette: $('palette').value}));
   for (const id of ['timestamps', 'effects']) on($(id), 'change', () => change({[id]: $(id).checked}));
   on($('scanlines'), 'change', () => change({scanlines: $('scanlines').checked}));

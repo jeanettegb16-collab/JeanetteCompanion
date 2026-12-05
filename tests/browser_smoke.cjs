@@ -105,7 +105,7 @@ async function run() {
     });
     assert.deepEqual(matches, [true, true, true], 'role-to-object attribution must match the server');
     assert.equal(await page.locator('.user h2').first().evaluate(el => el.firstChild.textContent), 'Operator');
-    await page.setViewportSize({width: 1920, height: 1080}); await capture(page, '00-desktop-1920');
+    await page.setViewportSize({width: 1920, height: 1032}); await capture(page, '00-desktop-1920');
     await page.setViewportSize({width: 1440, height: 900});
     const desktop = await width(page); assert.ok(desktop >= 60 && desktop <= 70, desktop);
     const scroll = await page.locator('#log').evaluate(el => ({h: el.clientHeight, sh: el.scrollHeight, top: el.scrollTop}));
@@ -114,6 +114,22 @@ async function run() {
     assert.ok(composer.y + composer.height < 900, 'composer is visible while history scrolls');
     for (const id of ['library', 'display', 'log']) assert.equal(await hit(page, id).evaluate(el => getComputedStyle(el).overflowY), 'auto');
     await capture(page, '01-desktop-1440-default');
+
+    await page.getByRole('button', {name: 'Appearance', exact: true}).click();
+    await page.getByText('Custom palette', {exact: true}).click();
+    await page.getByLabel('Primary accent', {exact: true}).fill('#ffac55');
+    await page.getByRole('button', {name: 'Apply Seraphis reference theme'}).click();
+    await check(page, async () => {
+      const r = await fetch('/api/settings/preferences', {headers: {'X-Auth-Token': sessionStorage.getItem('jc_session_token')}});
+      const {layout} = await r.json();
+      return layout.palette === 'seraphis' && layout.colors.phosphor === '#ffac55';
+    });
+    await page.getByText('Type and layout', {exact: true}).click();
+    await page.getByLabel('Conversation width (%) value', {exact: true}).fill('100');
+    await page.getByLabel('Conversation width (%) value', {exact: true}).press('Tab');
+    await capture(page, '07-appearance-workspace');
+    await page.getByRole('button', {name: 'Chat', exact: true}).click();
+    await check(page, () => document.querySelector('#messages').offsetWidth === document.querySelector('#log').clientWidth);
 
     await hit(page, 'split-left').focus(); await page.keyboard.press('ArrowRight');
     assert.equal(await hit(page, 'split-left').getAttribute('aria-valuenow'), '19');
