@@ -21,20 +21,41 @@ from companion.server import create_app
 TOKEN = 'browser-fixture-token'
 
 
-def artwork(path):
-    """Synthetic radar image, not an external asset or a real character record."""
+def artwork(path, portrait=None):
+    """Original pixel artwork, not an external asset or a real character record."""
     width, height = 240, 320
     rows = bytearray()
     for y in range(height):
         rows.append(0)
         for x in range(width):
-            d = math.hypot(x - 120, y - 147)
-            ball = math.hypot(x - 105, y - 117)
-            grid = 16 if x % 20 == 0 or y % 20 == 0 else 0
-            beam = 75 if 0 < (x - 120) * .79 + y - 147 < 2 and d < 96 else 0
-            ring = 58 if 1 < d < 100 and d % 24 < 1.5 else 0
-            glow = max(0, int(150 - ball * 11))
-            rows.extend((9 + glow // 4 + ring // 5, 22 + grid + beam + ring + glow, 13 + ring // 2 + glow // 4))
+            if portrait:
+                # Two original pixel-art crew badges: pilot with goggles / helmeted operator.
+                u, v = x // 10, y // 10
+                pilot = portrait == 'pilot'
+                color = (32 + v, 36, 77 + u) if pilot else (18, 65 + u, 79 + v)
+                if (u - 12)**2 + (v - 13)**2 < 86:
+                    color = (106, 57, 86) if pilot else (218, 169, 70)
+                if 6 <= u <= 17 and 9 <= v <= 19:
+                    color = (245, 172, 125) if pilot else (137, 85, 68)
+                    if v in (11, 12): color = (73, 217, 222) if pilot else (37, 49, 80)
+                    if v == 17 and 10 <= u <= 14: color = (125, 68, 76)
+                if v > 20 and abs(u-12) < (v-18): color = (102, 88, 177) if pilot else (222, 139, 56)
+                rows.extend(color); continue
+            # Relay station at dusk: dithered sky, a ringed planet and mountain ridges.
+            u, v = x // 3, y // 3
+            color = (23 + v, 25 + v // 2, 60 + v // 2)
+            if (u * 71 + v * 137) % 457 == 0: color = (217, 221, 234)
+            dx, dy = u - 48, v - 36
+            if dx * dx + dy * dy < 16 ** 2:
+                color = (234 - (v // 3 % 3) * 14, 162 - v % 9, 121 + v % 8)
+            if abs(dx * .29 + dy) < 2 and abs(dx) < 26: color = (242, 206, 161)
+            if v > 65 + 6 * math.sin(u * .12) + 4 * math.cos(u * .3): color = (78, 72, 112)
+            if v > 73 + 9 * math.sin(u * .09): color = (41, 49, 81)
+            if v > 87 - 6 * math.cos(u * .08): color = (22, 35, 52)
+            if 16 <= u <= 23 and 71 < v < 89: color = (28, 32, 46)
+            if abs(u - 20) < 12 and 63 < v < 72 and v < 74 - .055 * (u-20)**2: color = (118, 172, 173)
+            if u == 20 and 56 <= v <= 68: color = (246, 176, 126)
+            rows.extend(color)
 
     def chunk(kind, data):
         return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
@@ -47,11 +68,13 @@ def serve(root, listener):
     for name in ('cards', 'personas', 'threads'):
         (root / name).mkdir()
     artwork(root / 'cards' / 'radar.png')
+    artwork(root / 'cards' / 'pilot.png', 'pilot')
+    artwork(root / 'personas' / 'operator.png', 'operator')
     for key, name, bg in (('aurora', 'Aurora', 'radar.png'), ('beacon', 'Beacon', None)):
         (root / 'cards' / f'{key}.yaml').write_text(yaml.safe_dump({
             'name': name, 'tagline': 'Field console / orbital survey', 'instruction': 'Synthetic test character.',
-            'background': bg}), encoding='utf-8')
-    (root / 'personas' / 'default.yaml').write_text('name: Operator\ndescription: Test operator\n', encoding='utf-8')
+            'avatar': 'pilot.png' if bg else None, 'background': bg}), encoding='utf-8')
+    (root / 'personas' / 'default.yaml').write_text('name: Operator\navatar: operator.png\ndescription: Test operator\n', encoding='utf-8')
     persona = personas.load_persona('default', str(root / 'personas'))
     for key, identifier, count in (('aurora', 'fixture-long', 24), ('beacon', 'fixture-short', 4)):
         card = characters.load_card(key, str(root / 'cards'))

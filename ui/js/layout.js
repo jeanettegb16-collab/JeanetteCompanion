@@ -1,7 +1,7 @@
 import {$} from './api.js';
 
 const defaults = {left: 18, right: 18, library: true, display: true, focus: false,
-  identity: true, session: false, appearance: false, text_size: 15, scanlines: false};
+  identity: true, session: false, appearance: false, palette: "seraphis", effects: true, timestamps: false, avatar_size: 44, measure: 82, text_size: 15, scanlines: false};
 const path = '/api/settings/preferences';
 const narrow = matchMedia('(max-width: 1000px)');
 const sides = {left: 'library', right: 'display'};
@@ -32,7 +32,15 @@ export function createLayout(request, signal) {
     document.querySelector('.conversation').inert = Boolean(drawer);
     $('toggle-focus').setAttribute('aria-pressed', String(prefs.focus));
     document.documentElement.style.setProperty('--reading-size', `${prefs.text_size}px`);
-    document.body.classList.toggle('scanlines', prefs.scanlines);
+    const root = document.documentElement;
+    root.dataset.palette = prefs.palette;
+    root.dataset.effects = prefs.effects && prefs.palette !== 'readable' ? 'on' : 'off';
+    root.dataset.timestamps = prefs.timestamps;
+    root.style.setProperty('--avatar-size', `${prefs.avatar_size}px`);
+    root.style.setProperty('--measure', `${prefs.measure}ch`);
+    for (const id of ['palette', 'avatar_size', 'measure']) $(id).value = prefs[id];
+    for (const id of ['effects', 'timestamps']) $(id).checked = prefs[id];
+    document.body.classList.toggle('scanlines', prefs.scanlines && root.dataset.effects === 'on');
     $('text-size').value = prefs.text_size;
     $('text-value').value = `${prefs.text_size}px`;
     $('scanlines').checked = prefs.scanlines;
@@ -118,6 +126,12 @@ export function createLayout(request, signal) {
   });
   on($('text-size'), 'input', () => { prefs.text_size = Number($('text-size').value); render(); });
   on($('text-size'), 'change', () => save({text_size: prefs.text_size}));
+  for (const id of ['avatar_size', 'measure']) {
+    on($(id), 'input', () => { prefs[id] = Number($(id).value); render(); });
+    on($(id), 'change', () => save({[id]: prefs[id]}));
+  }
+  on($('palette'), 'change', () => change({palette: $('palette').value}));
+  for (const id of ['timestamps', 'effects']) on($(id), 'change', () => change({[id]: $(id).checked}));
   on($('scanlines'), 'change', () => change({scanlines: $('scanlines').checked}));
   signal.addEventListener('abort', () => {
     document.body.classList.remove('scanlines'); report();

@@ -1,22 +1,16 @@
 import {$} from './api.js';
 
-function line(role, text, speaker) {
-  const article = document.createElement('article');
-  article.className = `message ${role}`;
-  const title = document.createElement('h2');
-  title.textContent = speaker;
-  const content = document.createElement('p');
-  // Roleplay emphasis only. All input, including markup, remains text.
-  String(text).split(/(\*[^*\n]+\*)/g).forEach((part, index) => {
-    if (index % 2) {
-      const em = document.createElement('em'); em.textContent = part.slice(1, -1); content.append(em);
-    } else content.append(part);
-  });
-  article.append(title, content);
-  return article;
-}
+import {message, artworkCache} from './message.js';
 
 export function createChat(request, signal, {closeDrawer, onGeneration, onReply}) {
+  const loadArt = artworkCache(request, signal);
+  function line(role, text, label, timestamp) {
+    const who = role === 'user' ? 'persona' : 'character';
+    const normal = role === 'user' || role === 'bot';
+    const speaker = normal && binding ? binding[`${who}_snapshot`]?.name || binding[`${who}_id`] : label;
+    const digest = normal && binding?.artwork?.version === 1 && binding.artwork[`${who}_avatar`];
+    return message(role, text, String(speaker || label), digest, loadArt, timestamp);
+  }
   let cards = [], personas = [], threads = [], binding, history = [], revision = 0;
   let ready = false, sending = false, loading = false, threadRead, artworkRead, artUrl;
   const on = (node, event, callback) => node.addEventListener(event, callback, {signal});
@@ -24,10 +18,11 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
   const announce = text => { $('announcement').textContent = text; };
   const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   function end() { log.scrollTop = log.scrollHeight; $('jump').hidden = true; }
-  function add(role, text, speaker = {user: 'You', bot: 'Assistant', sys: 'Console', err: 'Notice'}[role]) {
+  function add(role, text, speaker = {user: 'You', bot: 'Assistant', sys: 'Console', err: 'Notice'}[role], timestamp) {
     const anchor = atBottom();
-    messages.append(line(role, text, speaker));
+    const node = line(role, text, speaker, timestamp); messages.append(node);
     if (anchor) end(); else $('jump').hidden = false;
+    return node;
   }
   function same(view) { return !signal.aborted && view === revision; }
   const cardId = () => binding ? binding.character_id : $('character').value;
@@ -58,25 +53,28 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       binding?.persona_snapshot?.name);
     controls();
   }
+  let sharedArt = false;
   function clearArt(text) {
     $('art').hidden = true; $('art').removeAttribute('src');
-    if (artUrl) URL.revokeObjectURL(artUrl);
+    if (artUrl && !sharedArt) URL.revokeObjectURL(artUrl);
     artUrl = null; $('art-empty').hidden = false; $('art-empty').textContent = text;
   }
   async function showArtwork() {
     artworkRead?.abort();
     const id = cardId(), card = cards.find(c => c.id === id);
-    const name = binding?.character_snapshot?.name || card?.name || id || 'No character selected';
+    const name = binding ? binding.character_snapshot?.name || id : card?.name || id || 'No character selected';
     $('display-name').textContent = name;
-    $('tagline').textContent = binding?.character_snapshot?.tagline || card?.tagline || '';
-    clearArt(card?.has_background ? 'Loading artwork…' : 'No artwork configured');
-    if (!card?.has_background) return;
+    $('tagline').textContent = (binding ? binding.character_snapshot?.tagline : card?.tagline) || '';
+    const digest = binding?.artwork?.version === 1 && binding.artwork.display;
+    const available = binding ? digest : card?.has_background;
+    clearArt(available ? 'Loading artwork…' : 'No artwork configured');
+    if (!available) return;
     const controller = artworkRead = new AbortController();
     try {
-      const blob = await request(`/api/characters/${encodeURIComponent(id)}/media?kind=background`,
+      const blob = digest ? await loadArt(digest) : await request(`/api/characters/${encodeURIComponent(id)}/media?kind=background`,
         {signal: controller.signal, raster: true});
       if (signal.aborted || controller.signal.aborted) return;
-      artUrl = URL.createObjectURL(blob);
+      sharedArt = Boolean(digest); artUrl = sharedArt ? blob : URL.createObjectURL(blob);
       $('art').alt = `${name} display artwork`; $('art').src = artUrl;
       $('art').hidden = false; $('art-empty').hidden = true;
     } catch {
@@ -119,7 +117,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       $('draft').value = '';
       const fragment = document.createDocumentFragment();
       for (const m of result.messages) fragment.append(line(m.role === 'user' ? 'user' : 'bot', m.content,
-        m.role === 'user' ? 'You' : binding.character_snapshot?.name || 'Assistant'));
+        m.role === 'user' ? 'You' : 'Assistant', m.ts));
       messages.replaceChildren(fragment); end();
       identities(); list(); showArtwork(); log.focus({preventScroll: true});
       announce(`Opened conversation with ${result.messages.length} messages`);
@@ -141,7 +139,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
     const speaker = old?.character_snapshot?.name || cards.find(c => c.id === id)?.name || 'Assistant';
     const turn = {role: 'user', content: text};
     draft.value = ''; sending = true; controls(); onGeneration(true); end();
-    add('user', text); announce('Waiting for response');
+    const provisional = add('user', text, old?.persona_snapshot?.name || (id && personas.find(p => p.id === pid)?.name) || 'You'); announce('Waiting for response');
     try {
       const result = await request('/api/chat', {method: 'POST', body: id ? {
         character_id: id, persona_id: pid || null, thread_id: old?.thread_id || null,
@@ -155,11 +153,13 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply}
       if (id) refreshThreads();
       if (!same(view)) return;
       if (id) {
-        binding = {...old, thread_id: result.thread_id, character_id: id, persona_id: pid || 'default', model: model || old?.model};
+        binding = result.binding;
+        provisional.replaceWith(line('user', text, 'You', result.saved_at[0]));
         identities(); list();
+        if (!old) showArtwork();
       }
       if (typeof content === 'string' && content.trim()) {
-        add('bot', content, speaker);
+        add('bot', content, speaker, id ? result.saved_at[1] : undefined);
         if (!id) history.push(turn, {role: 'assistant', content});
         announce('Response received');
       } else { add('err', 'Provider returned no usable response.'); announce('No usable response'); }

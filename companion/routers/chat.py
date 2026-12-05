@@ -117,11 +117,6 @@ def create_chat_router(config: dict, client, cards_dir=None,
             card = C.load_card(req.character_id, cards_dir)
         except C.CardError as e:
             raise HTTPException(status_code=404, detail=str(e))
-        try:
-            persona = _resolve_persona(req.persona_id, personas_dir)
-        except P.PersonaError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-
         turns = _new_turns(req.messages)
 
         # One exclusive gate for the whole turn, keyed by the thread id in
@@ -132,18 +127,25 @@ def create_chat_router(config: dict, client, cards_dir=None,
             with T.thread_mutating(thread_id, threads_dir, blocking=False):
                 if req.thread_id:
                     thread = T.get_thread(thread_id, threads_dir)
+                    pid = thread.meta['persona_id']
+                    if card.id != thread.meta['character_id'] or req.persona_id not in (None, pid):
+                        raise HTTPException(409, "Conversation identities do not match")
+                    persona = _NO_PERSONA if pid == _NO_PERSONA.id else _resolve_persona(pid, personas_dir)
                     history = [{"role": m["role"], "content": m["content"]} for m in thread.messages]
                     include_initial = False
                 else:
+                    persona = _resolve_persona(req.persona_id, personas_dir)
                     thread = T.create_thread(card, persona, model=req.model,
                                              threads_dir=threads_dir,
                                              thread_id=thread_id)
                     history, include_initial = [], True
 
                 # persist the new turns BEFORE inference (crash safety)
+                saved_at = []
                 for turn in turns:
-                    T.append_message(thread_id, turn["role"], turn["content"],
-                                     model=req.model, threads_dir=threads_dir)
+                    saved = T.append_message(thread_id, turn["role"], turn["content"],
+                                             model=req.model, threads_dir=threads_dir)
+                    saved_at.append(saved.messages[-1]['ts'])
 
                 messages = PR.assemble_messages(
                     PR.load_system_prompt(), card, persona, history + turns,
@@ -176,12 +178,20 @@ def create_chat_router(config: dict, client, cards_dir=None,
                     except (KeyError, IndexError, TypeError):
                         reply = None
                 if reply is not None:
-                    T.append_message(thread_id, "assistant", reply,
-                                     model=actual_model, threads_dir=threads_dir)
+                    saved = T.append_message(thread_id, "assistant", reply,
+                                             model=actual_model, threads_dir=threads_dir)
+                    saved_at.append(saved.messages[-1]['ts'])
+        except P.PersonaError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
         except T.ThreadError as e:
             # one place maps every core failure to its status code
             raise HTTPException(status_code=thread_error_status(e), detail=str(e)) from e
 
-        return {"thread_id": thread_id, "response": result}
+        meta = saved.meta
+        binding = {key: meta[key] for key in ("thread_id", "character_id", "persona_id", "model", "artwork") if key in meta}
+        # Return the committed presentation binding, not the prompt-bearing YAML.
+        for key in ("character_snapshot", "persona_snapshot"):
+            binding[key] = {field: meta[key][field] for field in ("name", "tagline") if field in meta[key]}
+        return {"thread_id": thread_id, "response": result, "binding": binding, "saved_at": saved_at}
 
     return router

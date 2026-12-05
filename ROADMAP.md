@@ -15,6 +15,10 @@
 | M6 | Full User Interface | Pending | |
 | M7 | Hardening & Daily Driver | Pending | |
 
+## M1.2 review gates
+
+Completed shell baseline ? **1 Visual and identity foundation** ? 2 Native Studios and global prompt editor ? 3 Prompt continuity and V2 interoperability ? 4 Conversation workflows ? 5 Customization and hardening ? independent read-only audit. Do not start the next batch or M2 automatically. [Architecture](docs/ARCHITECTURE.md) ? [Batch 1 review](docs/review/batch1/README.md).
+
 ## M0-A Checklist
 
 - [x] Directory structure created

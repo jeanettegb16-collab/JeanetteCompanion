@@ -18,7 +18,30 @@ async function check(page, predicate, arg) {
 }
 function hit(page, id) { return page.locator(`#${id}`); }
 async function capture(page, name) {
-  if (shots) await page.screenshot({path: path.join(shots, `${name}.png`), animations: 'disabled'});
+  if (!shots) return;
+  const png = await page.screenshot({path: path.join(shots, `${name}.png`), animations: 'disabled'});
+  // Inspect rendered pixels, not just the existence of img nodes. Compare centers
+  // of visible portraits against the full-color originals in the default theme.
+  if (name.includes('default') || name.includes('1920')) {
+    const checked = await page.evaluate(async base64 => {
+      const shot = new Image(); shot.src = 'data:image/png;base64,' + base64; await shot.decode();
+      const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+      ctx.canvas.width = shot.width; ctx.canvas.height = shot.height; ctx.drawImage(shot, 0, 0);
+      const sample = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+      const roles = new Set();
+      for (const img of document.querySelectorAll('.avatar img, #art')) {
+        const r = img.getBoundingClientRect(), x = Math.floor(r.x + r.width/2), y = Math.floor(r.y + r.height/2);
+        if (document.elementFromPoint(x, y) !== img) continue;
+        sample.canvas.width = img.naturalWidth; sample.canvas.height = img.naturalHeight; sample.drawImage(img, 0, 0);
+        const a = sample.getImageData(img.naturalWidth/2, img.naturalHeight/2, 1, 1).data;
+        const b = ctx.getImageData(x, y, 1, 1).data;
+        if ([0, 1, 2].some(k => Math.abs(a[k]-b[k]) > 16)) throw new Error('Portrait center differs from original');
+        roles.add(img.id || img.closest('article').className);
+      }
+      return [...roles].sort();
+    }, png.toString('base64'));
+    assert.deepEqual(checked, ['art', 'message bot', 'message user']);
+  }
 }
 async function width(page) {
   return page.locator('.conversation').evaluate(el => Math.round(el.clientWidth / innerWidth * 100));
@@ -47,7 +70,8 @@ async function run() {
     browser = await chromium.launch(process.env.COMPANION_BROWSER ? {executablePath: process.env.COMPANION_BROWSER} : {});
     if (shots) await fs.mkdir(shots, {recursive: true});
     const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-    const external = [], errors = [];
+    const external = [], errors = [], artworkRequests = [];
+    page.on('request', r => { if (r.url().startsWith(`${base}/api/artwork/`)) artworkRequests.push(r.url()); });
     page.on('request', request => { if (!request.url().startsWith(`${base}/`) && !request.url().startsWith('blob:')) external.push(request.url()); });
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort());
@@ -66,6 +90,23 @@ async function run() {
     await long().click();
     await check(page, () => document.querySelectorAll('#messages article').length === 24);
     await check(page, () => document.querySelector('#art').naturalWidth === 240);
+    await check(page, () => [...document.querySelectorAll('.avatar img')].filter(i => i.naturalWidth > 0).length === 24);
+    assert.equal(artworkRequests.length, 3, 'no per-message refetch');
+    const portraits = await page.locator('.avatar img, #art').evaluateAll(images => images.map(img => img.src));
+    assert.equal(new Set(portraits).size, 3, 'one blob each for pilot, operator and separate dossier display');
+    const matches = await page.evaluate(async () => {
+      const r = await fetch('/api/threads/fixture-long', {headers: {'X-Auth-Token': sessionStorage.getItem('jc_session_token')}});
+      const {meta} = await r.json();
+      return Promise.all([['.user img', 'persona_avatar'], ['.bot img', 'character_avatar'], ['#art', 'display']].map(async ([selector, slot]) => {
+        const bytes = await (await fetch(document.querySelector(selector).src)).arrayBuffer();
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        return Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') === meta.artwork[slot];
+      }));
+    });
+    assert.deepEqual(matches, [true, true, true], 'role-to-object attribution must match the server');
+    assert.equal(await page.locator('.user h2').first().evaluate(el => el.firstChild.textContent), 'Operator');
+    await page.setViewportSize({width: 1920, height: 1080}); await capture(page, '00-desktop-1920');
+    await page.setViewportSize({width: 1440, height: 900});
     const desktop = await width(page); assert.ok(desktop >= 60 && desktop <= 70, desktop);
     const scroll = await page.locator('#log').evaluate(el => ({h: el.clientHeight, sh: el.scrollHeight, top: el.scrollTop}));
     assert.ok(scroll.sh > scroll.h * 2 && scroll.top > 0, JSON.stringify(scroll));
@@ -82,12 +123,14 @@ async function run() {
     const right = await hit(page, 'split-right').getAttribute('aria-valuenow');
     assert.ok(Number(right) > 18, right);
     await page.locator('#appearance summary').click();
+    await hit(page, 'palette').selectOption('ember');
     await hit(page, 'text-size').focus(); await page.keyboard.press('ArrowRight');
     await check(page, () => getComputedStyle(document.querySelector('.message p')).fontSize === '16px');
     await hit(page, 'scanlines').check();
     await check(page, () => document.body.classList.contains('scanlines'));
     await page.setViewportSize({width: 1280, height: 720});
     await capture(page, '02-desktop-1280-resized');
+    await hit(page, 'scanlines').scrollIntoViewIfNeeded(); await capture(page, '02b-appearance');
     await page.emulateMedia({reducedMotion: 'reduce'});
     assert.equal(await page.evaluate(() => getComputedStyle(document.body, '::after').display), 'none');
     await page.emulateMedia({reducedMotion: 'no-preference'});
@@ -99,7 +142,7 @@ async function run() {
     await check(page, async expected => {
       const r = await fetch('/api/settings/preferences', {headers: {'X-Auth-Token': sessionStorage.getItem('jc_session_token')}});
       const {layout} = await r.json();
-      return layout.focus && layout.left === 19 && layout.right === expected && layout.text_size === 16 && layout.scanlines;
+      return layout.palette === 'ember' && layout.focus && layout.left === 19 && layout.right === expected && layout.text_size === 16 && layout.scanlines;
     }, Number(right));
     await page.reload(); await visible(hit(page, 'draft'));
     await check(page, () => document.querySelector('#toggle-focus').getAttribute('aria-pressed') === 'true');
@@ -108,6 +151,17 @@ async function run() {
     assert.equal(await hit(page, 'split-right').getAttribute('aria-valuenow'), right);
 
     await long().click(); await check(page, () => document.querySelector('#thread-label').textContent === 'fixture-long');
+    // Exercise a pre-artwork response even though the matching live library is illustrated.
+    await page.route('**/api/threads/fixture-long', async route => {
+      const response = await route.fetch(), body = await response.json();
+      delete body.meta.artwork; body.meta.character_snapshot.name = 'Past pilot';
+      await route.fulfill({json: body});
+    });
+    await long().click(); await check(page, () => document.querySelector('#display-name').textContent === 'Past pilot');
+    assert.equal(await page.locator('.avatar img').count(), 0);
+    assert.equal(await page.locator('.bot .avatar').first().textContent(), 'PA');
+    assert.equal(await hit(page, 'art').isVisible(), false);
+    await page.unroute('**/api/threads/fixture-long');
     // Delay a GET before switching to another thread; an older response must not win.
     let releaseOpen, signalOpen;
     const enteredOpen = new Promise(resolve => { signalOpen = resolve; });
@@ -130,7 +184,7 @@ async function run() {
     await page.getByRole('button', {name: 'Chat', exact: true}).click();
     await hit(page, 'draft').fill('Test fixture continuation'); await hit(page, 'draft').press('Enter');
     await page.getByText('signal acknowledged', {exact: true}).waitFor();
-    assert.equal(await page.locator('#messages img').count(), 0);
+    assert.equal(await page.locator('#messages p img').count(), 0);
     assert.equal(await hit(page, 'character').inputValue(), 'beacon');
     // A late successful POST may persist on the backend but cannot change the active view.
     let releaseSend, signalSend;
@@ -145,6 +199,11 @@ async function run() {
     assert.equal(await hit(page, 'thread-label').textContent(), 'fixture-long');
     assert.equal(await page.locator('#messages article').count(), 24);
     await page.unroute('**/api/chat');
+    await hit(page, 'new-chat').click();
+    await hit(page, 'character').selectOption('aurora');
+    await hit(page, 'draft').fill('Open a bound conversation'); await hit(page, 'draft').press('Enter');
+    await check(page, () => document.querySelectorAll('.avatar img').length === 2 && [...document.querySelectorAll('.avatar img')].every(i => i.naturalWidth));
+    assert.equal(await page.locator('.user h2').last().evaluate(el => el.firstChild.textContent), 'Operator');
     await hit(page, 'new-chat').click();
     await hit(page, 'character').selectOption('');
     await hit(page, 'draft').fill('Raw first line');

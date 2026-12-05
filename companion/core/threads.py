@@ -389,6 +389,14 @@ def create_thread(character, persona, model: Optional[str] = None,
             "character_snapshot": character.raw,
             "persona_snapshot": persona.raw,
         }
+        # Optional, server-authored extension of the original binding (never YAML-supplied).
+        from companion.core.artwork import capture
+        try:
+            meta['artwork'] = {'version': 1, 'character_avatar': capture(character, 'avatar', threads_dir),
+                               'persona_avatar': capture(persona, 'avatar', threads_dir),
+                               'display': capture(character, 'display' if character.raw.get('display') else 'background', threads_dir)}
+        except (ValueError, OSError):
+            raise ThreadWriteError('Artwork archive could not be written') from None
         _write_atomic(path, [meta])
     return Thread(meta=meta, messages=[])
 

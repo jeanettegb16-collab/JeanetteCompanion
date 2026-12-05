@@ -71,7 +71,7 @@ class PreferenceTests(unittest.TestCase):
         c = self.client()
         c.patch(URL, headers=AUTH, json={'left': 24}).raise_for_status()
         before = self.file.read_bytes()
-        for payload in ({'left': True}, {'left': 14}, {'right': 26}, {'scanlines': 1},
+        for payload in ({'palette': []}, {'palette': 'unknown'}, {'effects': 1}, {'measure': 20}, {'avatar_size': True}, {'left': True}, {'left': 14}, {'right': 26}, {'scanlines': 1},
                         {'text_size': '16'}, {'api_key': 'must-not-echo'}, []):
             with self.subTest(payload=payload):
                 r = c.patch(URL, headers=AUTH, json=payload)

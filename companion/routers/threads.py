@@ -21,6 +21,10 @@ Dependencies: companion.core.threads + routers.common only.
 Interface: create_threads_router(config, threads_dir=None) -> APIRouter.
 """
 
+import hashlib
+
+from companion.core import artwork
+from fastapi.responses import Response
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -51,6 +55,19 @@ def _raise(e: T.ThreadError) -> None:
 def create_threads_router(config: dict, threads_dir=None) -> APIRouter:
     auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["threads"], dependencies=[Depends(auth)])
+
+    @router.get('/artwork/{digest}')
+    def get_artwork(digest: str):
+        try:
+            path = artwork.object_path(threads_dir or T.default_threads_dir(), digest)
+            with open(path, 'rb') as stream:
+                data = stream.read(artwork.LIMIT + 1)
+            mime = artwork.media_type(data)
+            if not mime or len(data) > artwork.LIMIT or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError
+        except (ValueError, OSError):
+            raise HTTPException(404, 'Artwork unavailable') from None
+        return Response(data, media_type=mime, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox"})
 
     @router.get("/threads")
     def list_threads():

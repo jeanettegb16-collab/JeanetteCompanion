@@ -294,6 +294,12 @@ def test_chat_character_mode_new_thread_and_continuation():
         t2 = T.get_thread(tid, tdir)
         assert t2.meta["message_count"] == 4
 
+        rejected = c.post('/api/chat', headers=H, json={'character_id': 'aria', 'persona_id': 'default',
+                          'thread_id': tid, 'messages': [{'role': 'user', 'content': 'wrong persona'}]})
+        assert rejected.status_code == 409
+        assert T.get_thread(tid, tdir).meta['message_count'] == 4
+        assert 'Jeanette' in sent2[0]['content'], 'omitted persona must retain the saved binding'
+
         # listing shows the thread
         listing = c.get("/api/threads", headers=H).json()["threads"]
         assert [e["thread_id"] for e in listing] == [tid]

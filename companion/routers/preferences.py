@@ -11,8 +11,8 @@ from companion.routers.common import make_auth_dependency
 
 _DEFAULTS = {"left": 18, "right": 18, "library": True, "display": True, "focus": False,
              "identity": True, "session": False, "appearance": False,
-             "text_size": 15, "scanlines": False}
-_RANGES = {"left": (15, 25), "right": (15, 25), "text_size": (13, 21)}
+             "palette": "seraphis", "avatar_size": 44, "measure": 82, "effects": True, "timestamps": False, "text_size": 15, "scanlines": False}
+_RANGES = {"avatar_size": (32, 72), "measure": (52, 120), "left": (15, 25), "right": (15, 25), "text_size": (13, 21)}
 _LIMIT = 4096
 
 
@@ -23,6 +23,9 @@ def _layout(value):
         if key in _RANGES:
             low, high = _RANGES[key]
             if type(item) is not int or not low <= item <= high:
+                raise ValueError
+        elif key == "palette":
+            if item not in ("seraphis", "ember", "readable"):
                 raise ValueError
         elif type(item) is not bool:
             raise ValueError

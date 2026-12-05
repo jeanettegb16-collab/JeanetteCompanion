@@ -1,4 +1,6 @@
-# Architecture
+# Historical design sketch
+
+For the implemented system see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The orchestrator, memory, voice and tool flows below are earlier design ideas, not deployed capabilities.
 
 ## Overview
 
