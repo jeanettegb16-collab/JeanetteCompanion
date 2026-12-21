@@ -17,7 +17,7 @@ import yaml
 
 from companion.config import get_project_root
 from companion.core import characters as C, personas as P, prompt as PR
-from companion.core.paths import contained_path, is_file_component
+from companion.core.paths import contained_path, is_file_component, resolved_path_key
 
 
 class SettingsError(Exception):
@@ -38,6 +38,16 @@ _BACKUP_STAMP_RE = re.compile(r"^(?P<orig>.+)_\d{8}T\d{6}Z(?:-\d+)?$")
 
 def default_backups_dir() -> str:
     return os.path.join(get_project_root(), "data", "backups")
+
+
+def backup_roots(config: dict, explicit: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """Write to the configured root; retain the previous effective root for reads."""
+    if explicit is not None:
+        return explicit, None
+    paths = config.get('paths', {})
+    previous = os.path.join(paths['data'], 'backups') if paths.get('data') else default_backups_dir()
+    primary = paths.get('backups') or previous
+    return primary, previous if resolved_path_key(os.path.realpath(primary)) != resolved_path_key(os.path.realpath(previous)) else None
 
 
 def checked_file(root: str, name: str, *, write: bool = False) -> str:
@@ -64,7 +74,15 @@ def atomic_write_text(path: str, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        # As with JSONL replacement, retry only transient Windows handle conflicts.
+        for delay in (0.01, 0.025, 0.05, 0):
+            try:
+                os.replace(tmp, path)
+                break
+            except OSError as exc:
+                if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32) or not delay:
+                    raise
+                time.sleep(delay)
     finally:
         if tmp is not None:
             try:
@@ -182,7 +200,8 @@ def _validated_backup_text(src: str, kind: str, target: str) -> str:
     except (OSError, UnicodeDecodeError):
         raise SettingsError("backup is unreadable") from None
     if not text.strip() and (kind != "system" or text):
-        raise SettingsError("backup must not be blank")
+        raise SettingsError("System prompt backup must be empty or contain non-whitespace text"
+                            if kind == "system" else "backup must not be blank")
     if kind != "system":
         try:
             config = yaml.safe_load(text)
@@ -196,7 +215,7 @@ def _validated_backup_text(src: str, kind: str, target: str) -> str:
 
 def restore_backup(backup_name: str, backups_dir: Optional[str] = None, *,
                    system_prompt_path: Optional[str] = None, cards_dir: Optional[str] = None,
-                   personas_dir: Optional[str] = None) -> dict:
+                   personas_dir: Optional[str] = None, backup_source: Optional[str] = None) -> dict:
     """Validate a backup, back up the current file, then replace it.
 
     Legacy files carry only a basename and restore only if exactly one
@@ -205,7 +224,7 @@ def restore_backup(backup_name: str, backups_dir: Optional[str] = None, *,
     with SETTINGS_LOCK:
         kind, name = _backup_target(backup_name)
         backups_dir = backups_dir or default_backups_dir()
-        src = checked_file(backups_dir, backup_name)
+        src = checked_file(backup_source or backups_dir, backup_name)
         if not os.path.isfile(src):
             raise BackupNotFound("backup not found")
         kind, target = _restore_target(kind, name,

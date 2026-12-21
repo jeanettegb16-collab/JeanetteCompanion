@@ -131,6 +131,10 @@ class InferenceSettings:
     def models(self) -> list:
         return self.client.models()
 
+    def delivery(self):
+        provider = self._provider
+        return provider.client, provider.model
+
     def chat(self, messages, model=None, **kwargs) -> dict:
         provider = self._provider
         return provider.client.chat(messages, model=model or provider.model, **kwargs)

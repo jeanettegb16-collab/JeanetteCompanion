@@ -30,7 +30,12 @@ export function createApi(token, onUnauthorized) {
     }
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
-      throw new ApiError(response.status, typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+      const detail = data?.detail;
+      const validation = response.status === 422 && Array.isArray(detail) && detail
+        .filter(issue => typeof issue?.msg === 'string')
+        .map(({loc, msg}) => `${(Array.isArray(loc) ? loc.filter(part => part !== 'body').join('.') : '') || 'Request'}: ${msg}`)
+        .join('; ');
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : validation || `HTTP ${response.status}`);
     }
     return data;
   };

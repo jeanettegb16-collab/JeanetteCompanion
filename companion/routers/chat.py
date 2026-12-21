@@ -35,11 +35,15 @@ Interface: create_chat_router(config, client, cards_dir=None,
 `client` is duck-typed (needs .chat); tests inject a fake.
 """
 
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from companion.core import settings as S
+from companion.core import preparation
+from companion.core import bindings as B
 from companion.core import characters as C
 from companion.core import personas as P
 from companion.core import prompt as PR
@@ -57,6 +61,8 @@ class ChatRequest(BaseModel):
     temperature: Optional[float] = None  # M1-C: explicit value overrides the
                                   # card; absent -> card default, else 0.7
     # ... M1-B additions (all optional -> old clients unaffected)
+    generation: Optional[dict] = None
+    inspected: Optional[str] = None
     character_id: Optional[str] = None
     persona_id: Optional[str] = None      # defaults to "default"
     thread_id: Optional[str] = None
@@ -96,11 +102,82 @@ def create_chat_router(config: dict, client, cards_dir=None,
                        personas_dir=None, threads_dir=None) -> APIRouter:
     auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["chat"], dependencies=[Depends(auth)])
-    history_budget = config.get("context", {}).get("conversation_history_budget")
+    context_limit = config.get("context", {}).get("max_tokens", 32768)
+
+    directory = threads_dir or T.default_threads_dir()
+
+    def global_config():
+        root, name = os.path.split(config.get('paths', {}).get('system_prompt') or PR.DEFAULT_SYSTEM_PROMPT_PATH)
+        try:
+            with S.SETTINGS_LOCK:
+                path = S.checked_file(root,name)
+                return PR.load_system_prompt(path), 'local' if os.path.isfile(path) else 'shipped'
+        except (OSError, S.SettingsError, UnicodeError):
+            raise HTTPException(500, 'Global system prompt could not be read') from None
+
+    def snapshot(card, persona):
+        text, source = global_config()
+        return dict(B.capture(card, persona, text, directory), global_source=source, context_limit=context_limit)
+
+    @router.post('/threads/{tid}/binding')
+    def update_binding(tid: str, body: dict):
+        # Review and apply recompute the candidate. Neither changing the library nor
+        # racing a second editor can commit a different snapshot than was reviewed.
+        try:
+            with T.thread_mutating(tid, directory, blocking=False) as path:
+                thread = T.get_thread(tid, directory)
+                meta = thread.meta
+                ref = meta.get('active_binding')
+                old = meta.get('binding_revisions', {}).get(ref)
+                part = body.get('part')
+                if any(k in body and not isinstance(body[k], str) for k in ('part','id','character_id','persona_id')):
+                    raise HTTPException(400, 'Binding fields must be text')
+                if not old:
+                    if part != 'initialize':
+                        raise HTTPException(409, 'Legacy configuration is unknown; initialize explicitly')
+                    cid = body.get('character_id') or meta['character_id']
+                    pid = body.get('persona_id') or meta['persona_id']
+                    proposal = snapshot(C.load_card(cid, cards_dir), _NO_PERSONA if pid == '(none)' else _resolve_persona(pid, personas_dir))
+                    proposal.update(context_limit=context_limit, model=client.delivery()[1] if hasattr(client,'delivery') else None)
+                else:
+                    proposal = dict(old)
+                    if part == 'global':
+                        proposal[part], proposal['global_source'] = global_config()
+                    elif part == 'overrides':
+                        proposal[part] = preparation.validate(body.get('values'))
+                        preparation.validate_opening(proposal, proposal[part], has_history=bool(thread.messages))
+                    elif part in ('character', 'persona'):
+                        ident = body.get('id') or old[part]['id']
+                        record = C.load_card(ident, cards_dir) if part == 'character' else _NO_PERSONA if ident == '(none)' else _resolve_persona(ident, personas_dir)
+                        proposal[part] = B.identity(part, record, directory)
+                    else:
+                        raise HTTPException(400, 'Unknown binding operation')
+                target = B.revision(proposal)
+                if 'confirm' in body:
+                    if body.get('expected') != ref or body['confirm'] != target:
+                        raise HTTPException(409, 'Binding or source changed; preview again')
+                    B.install(meta, proposal)
+                    meta['binding_status'] = 'initialized' if not old else 'refreshed'
+                    T._write_atomic(path, [meta, *thread.messages])
+                return {'expected': ref, 'candidate': target, 'before': old.get(part) if old else None, 'after': proposal.get(part, proposal), 'changed': target != ref}
+        except (C.CardError, P.PersonaError) as e:
+            raise HTTPException(404, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except T.ThreadError as e:
+            raise HTTPException(thread_error_status(e), str(e)) from None
 
     @router.post("/chat")
     def chat(req: ChatRequest):
-        # ---- raw mode: exact M0-B passthrough -------------------------
+        return process(req, False)
+
+    @router.post("/chat/inspect")
+    def inspect(req: ChatRequest):
+        if not req.character_id: raise HTTPException(400, "Select a character to inspect")
+        return process(req, True)
+
+    def process(req, preview):
+        # Raw mode is explicitly unbound in the app UI; it is not an identity thread.
         if not req.character_id:
             try:
                 return client.chat(
@@ -113,11 +190,7 @@ def create_chat_router(config: dict, client, cards_dir=None,
                 raise HTTPException(status_code=502, detail=str(e))
 
         # ---- character mode -------------------------------------------
-        try:
-            card = C.load_card(req.character_id, cards_dir)
-        except C.CardError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-        turns = _new_turns(req.messages)
+        turns = [] if preview and req.messages in ([], [{'role':'user','content':''}]) else _new_turns(req.messages)
 
         # One exclusive gate for the whole turn, keyed by the thread id in
         # use - the existing one, or a freshly allocated one so that a new
@@ -127,18 +200,33 @@ def create_chat_router(config: dict, client, cards_dir=None,
             with T.thread_mutating(thread_id, threads_dir, blocking=False):
                 if req.thread_id:
                     thread = T.get_thread(thread_id, threads_dir)
-                    pid = thread.meta['persona_id']
-                    if card.id != thread.meta['character_id'] or req.persona_id not in (None, pid):
-                        raise HTTPException(409, "Conversation identities do not match")
-                    persona = _NO_PERSONA if pid == _NO_PERSONA.id else _resolve_persona(pid, personas_dir)
+                    ref = thread.meta.get('active_binding')
+                    if not ref:
+                        raise HTTPException(409, 'Legacy thread: preview and initialize its missing prompt binding first')
+                    snap = thread.meta['binding_revisions'][ref]
+                    if req.character_id != snap['character']['id'] or req.persona_id not in (None, snap['persona']['id']):
+                        raise HTTPException(409, 'Conversation identities do not match')
                     history = [{"role": m["role"], "content": m["content"]} for m in thread.messages]
-                    include_initial = False
                 else:
+                    card = C.load_card(req.character_id, cards_dir)
                     persona = _resolve_persona(req.persona_id, personas_dir)
-                    thread = T.create_thread(card, persona, model=req.model,
-                                             threads_dir=threads_dir,
-                                             thread_id=thread_id)
-                    history, include_initial = [], True
+                    snap = snapshot(card, persona)
+                    history = []
+
+                generation = dict(req.generation or {})
+                for key in ('temperature', 'max_tokens'):
+                    if key in req.model_fields_set and getattr(req, key) is not None:
+                        generation[key] = getattr(req, key)
+                transport, default_model = client.delivery() if hasattr(client, 'delivery') else (client, None)
+                if not req.thread_id:
+                    snap['model'] = req.model or default_model
+                report = preparation.prepare(snap, history, turns, req.model or snap.get('model'), generation)
+                if preview:
+                    return report
+                if req.inspected and req.inspected != report['payload_revision']:
+                    raise HTTPException(409, 'Prepared request changed; inspect again')
+                if not req.thread_id:
+                    thread = T.create_thread(card, persona, model=req.model, threads_dir=threads_dir, thread_id=thread_id, snapshot=snap)
 
                 # persist the new turns BEFORE inference (crash safety)
                 saved_at = []
@@ -147,19 +235,11 @@ def create_chat_router(config: dict, client, cards_dir=None,
                                              model=req.model, threads_dir=threads_dir)
                     saved_at.append(saved.messages[-1]['ts'])
 
-                messages = PR.assemble_messages(
-                    PR.load_system_prompt(config.get("paths", {}).get("system_prompt")), card, persona, history + turns,
-                    include_initial=include_initial,
-                )
-                messages = PR.fit_to_budget(messages, history_budget)
-                # explicit request value wins; else card default; else 0.7
-                temperature = req.temperature if req.temperature is not None \
-                            else card.temperature if card.temperature is not None else 0.7
-
                 try:
-                    result = client.chat(
-                        messages, model=req.model, max_tokens=req.max_tokens, temperature=temperature,
-                    )
+                    if hasattr(transport, 'send_payload'):
+                        result = transport.send_payload(report['payload'])
+                    else:
+                        result = transport.chat(**report['payload'])
                 except InferenceError as e:
                     raise HTTPException(status_code=502, detail=str(e)) from e
 
@@ -181,17 +261,16 @@ def create_chat_router(config: dict, client, cards_dir=None,
                     saved = T.append_message(thread_id, "assistant", reply,
                                              model=actual_model, threads_dir=threads_dir)
                     saved_at.append(saved.messages[-1]['ts'])
-        except P.PersonaError as e:
+        except (P.PersonaError, C.CardError) as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
         except T.ThreadError as e:
             # one place maps every core failure to its status code
             raise HTTPException(status_code=thread_error_status(e), detail=str(e)) from e
 
         meta = saved.meta
-        binding = {key: meta[key] for key in ("thread_id", "character_id", "persona_id", "model", "artwork") if key in meta}
-        # Return the committed presentation binding, not the prompt-bearing YAML.
-        for key in ("character_snapshot", "persona_snapshot"):
-            binding[key] = {field: meta[key][field] for field in ("name", "display_name", "tagline", "artwork") if field in meta[key] and (field != "artwork" or isinstance(meta[key][field], dict))}
+        binding = {**B.presentation(snap), 'thread_id': thread_id, 'model': meta.get('model'), 'active_binding': meta['active_binding'], 'overrides':snap['overrides'], 'binding_status':meta.get('binding_status','captured')}
         return {"thread_id": thread_id, "response": result, "binding": binding, "saved_at": saved_at}
 
     return router

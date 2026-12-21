@@ -1,42 +1,30 @@
-# Jeanette's Companion
+﻿# Jeanette's Companion
 
-A persistent, locally hosted AI companion. Lives on this machine. Knows its user. Remembers, talks, looks things up, and reaches out on a schedule.
+A locally hosted chat and roleplay application for OpenAI-compatible inference providers. Character Chat supports editable cards and personas, inspectable prompts, and durable transcripts. Cross-conversation memory, Companion tool execution, voice, and scheduled autonomy are not implemented.
 
-## Status
+See [Status](STATUS.md), [Architecture](docs/ARCHITECTURE.md), and [Roadmap](ROADMAP.md).
 
-**M1 complete** (M1-B done, M1-C batch 1 done). Character-mode chat works end-to-end: character cards, user personas, prompt assembly, and crash-safe thread persistence, all covered by the test suite. Server reports v0.2.0-m1b. Next: context-limit verification, then M2 (memory). See `STATUS.md`.
+## Quick start (Windows)
 
-## Quick Start
-
-```bat
-:: Double-click or run:
-run.bat
-```
-
-Or manually:
+From the repository root, with Python 3.13:
 
 ```bat
-cd /d D:\JeanetteCompanion
-call venv\Scripts\activate
-python -m companion.main
+py -3.13 -m venv venv
+venv/Scripts/python.exe -m pip install -r requirements-base.txt
+set UI_AUTH_TOKEN=replace-with-a-long-random-local-token
+venv/Scripts/python.exe -m companion.main
 ```
 
-## Configuration
+Open <http://127.0.0.1:8600/> and enter the UI token. Configure your provider in **Inference**. The experimental [Local Inference workspace](docs/LOCAL-INFERENCE.md) manages installed engines without switching Chat's provider. Keep credentials and personal edits to shipped defaults local.
 
-All settings live in `config/`:
+## Checkpoint tests
 
-| File | Purpose |
-|------|---------|
-| `system.yaml` | Server, inference endpoint, context budgets, paths |
-| `character.yaml` | Who the companion is (personality, tone) |
-| `user_profile.yaml` | What it knows about you (deliberately minimal) |
-| `tools.yaml` | Tool permissions (browser, files) |
-| `schedule.yaml` | Autonomy schedule |
+The tests use synthetic data and do not require weights or provider credentials. Browser tests require Node 22+ and Chromium or Edge. Set `COMPANION_BROWSER` and `COMPANION_CHROMIUM` to its executable. The main browser suite requires `playwright-core`; install it with `npm install --no-save --no-package-lock playwright-core@1.64.1`. Set `COMPANION_TEST_PYTHON` if your Python is outside the repository's `venv`.
 
-Environment-specific values (API key file path, auth token) are in `.env` (gitignored).
+```bat
+venv/Scripts/python.exe -m unittest discover -s tests
+node tests/browser_smoke.cjs
+node tests/local_inference_browser.cjs
+```
 
-With the server running, open <http://127.0.0.1:8600/> for the chat UI (asks for the UI token once, then remembers it).
-
-## Project Structure
-
-See `ARCHITECTURE.md` for the full design. See `ROADMAP.md` for milestone tracking.
+See the [persistence audit](docs/PERSISTENCE-MEMORY.md) for what gets saved and how it enters context.

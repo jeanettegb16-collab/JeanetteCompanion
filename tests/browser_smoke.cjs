@@ -189,7 +189,7 @@ async function run() {
     // Exercise a pre-artwork response even though the matching live library is illustrated.
     await page.route('**/api/threads/fixture-long', async route => {
       const response = await route.fetch(), body = await response.json();
-      delete body.meta.artwork; body.meta.character_snapshot.name = 'Past pilot';
+      delete body.meta.active_binding; delete body.meta.binding_revisions; body.messages.forEach(m=>delete m.binding_ref); delete body.meta.artwork; body.meta.character_snapshot.name = 'Past pilot';
       await route.fulfill({json: body});
     });
     await long().click(); await check(page, () => document.querySelector('#display-name').textContent === 'Past pilot');
@@ -302,9 +302,13 @@ async function run() {
     await ps.getByText('Default persona saved').waitFor();
     await workspace('System prompt').click();
     const prompt = hit(page, 'system-prompt');
+    // Playwright fill can run while the editor's initial GET is still replacing its value.
+    await prompt.locator('form:not([inert]) textarea').waitFor();
     await prompt.getByLabel('Global system prompt').fill('Browser fixture global layer.');
+    assert.equal(await prompt.getByLabel('Global system prompt').inputValue(), 'Browser fixture global layer.');
     await prompt.getByRole('button', {name: 'Save system prompt'}).click();
     await prompt.getByText('Saved', {exact: true}).waitFor();
+    assert.equal(await prompt.getByLabel('Global system prompt').inputValue(), 'Browser fixture global layer.');
     await prompt.getByRole('heading', {name: 'Configuration / Global system prompt'}).evaluate(el => el.scrollIntoView({block: 'start'}));
     await capture(page, '10-system-prompt');
     await workspace('Chat').click();
@@ -333,6 +337,14 @@ async function run() {
     assert.equal(new Set(artworkBeforeEdit.map(String)).size, 3);
     await hit(page, 'art').scrollIntoViewIfNeeded();
     await capture(page, '11-managed-chat-default');
+    await hit(page,'draft').fill('Fixture inspection only');
+    await hit(page,'inspect-chat').click(); await page.getByRole('button',{name:'Inspect draft',exact:true}).click();
+    await page.getByText('Outgoing provider JSON',{exact:true}).click();
+    await capture(page,'13-request-inspector');
+    await page.getByText('Outgoing provider JSON',{exact:true}).click();
+    await page.getByText('Generation & prompt overrides',{exact:true}).click();
+    await hit(page,'inspector').getByLabel('top p',{exact:true}).fill('0.9');
+    await capture(page,'16-generation-controls'); await hit(page,'close-inspector').click();
     await hit(page, 'edit-character').click();
     await cs.getByRole('heading', {name: 'Edit character'}).waitFor();
     await cs.getByText('Artwork and framing', {exact: true}).click();
@@ -344,6 +356,21 @@ async function run() {
     page.once('dialog', dialog => dialog.dismiss());
     await workspace('Chat').click();
     assert.equal(await cs.getByLabel('Display name', {exact: true}).inputValue(), 'Unsaved name');
+    for (const attempt of [
+      () => cs.getByRole('button', {name: 'New character', exact: true}).click(),
+      () => cs.getByRole('button', {name: / aurora$/}).click(),
+      () => hit(page, 'create-character').evaluate(el => el.click()),
+      () => hit(page, 'edit-character').evaluate(el => el.click()),
+      () => cs.getByRole('button', {name: 'Use in new conversation', exact: true}).click(),
+      () => hit(page, 'lock').click()
+    ]) {
+      const refused = page.waitForEvent('dialog', {timeout: 5000});
+      const action = attempt();
+      const dialog = await refused;
+      assert.equal(dialog.message(), 'Discard unsaved changes?');
+      await dialog.dismiss(); await action;
+      assert.equal(await cs.getByLabel('Display name', {exact: true}).inputValue(), 'Unsaved name');
+    }
     page.once('dialog', dialog => dialog.accept());
     await cs.getByRole('button', {name: 'Cancel', exact: true}).click();
     assert.equal(await cs.getByLabel('Display name', {exact: true}).inputValue(), 'Relay Pilot');
@@ -369,7 +396,7 @@ async function run() {
     await workspace('Chat').click();
     await page.locator(`[data-thread="${managedId}"]`).click();
     await check(page, () => [...document.querySelectorAll('#art, .avatar img')].filter(img => img.naturalWidth).length === 5);
-    assert.equal(await hit(page, 'send').isDisabled(), true, 'archived thread is readable with deleted identities');
+    await check(page, () => !document.querySelector('#send').disabled && document.querySelector('#announcement').textContent.startsWith('Opened conversation'));
     assert.deepEqual(await boundDigests(), artworkBeforeEdit);
     await long().click(); await check(page, () => document.querySelector('#art').naturalWidth === 240);
     assert.equal(await hit(page, 'art').getAttribute('src'), originalDossier, 'completed dossier download reused and historical source unchanged');
@@ -432,6 +459,26 @@ async function run() {
     assert.equal(await hit(page, 'send').isEnabled(), true);
     assert.deepEqual(await boundDigests(), artworkBeforeEdit);
     await capture(page, '12-restored-chat');
+    await hit(page,'inspect-chat').click();
+    await page.getByText('Refresh or rebind conversation',{exact:true}).click();
+    await page.getByRole('button',{name:'Compare / refresh character'}).click();
+    await page.getByRole('button',{name:'Confirm for subsequent messages'}).waitFor();
+    await capture(page,'14-refresh-preview'); await page.getByRole('button',{name:'Confirm for subsequent messages'}).click();
+    await check(page,()=>!document.querySelector('#inspector').open && !document.querySelector('#send').disabled);
+    await workspace('Character Studio').click();
+    await cs.getByRole('button',{name:/Relay Pilot relay-pilot$/}).click();
+    const pngDownload=page.waitForEvent('download'); await cs.getByRole('button',{name:'Export PNG'}).click();
+    const downloadedCard=await pngDownload;
+    await cs.getByLabel('Import V2 JSON or PNG').setInputFiles(file('round-trip',await fs.readFile(await downloadedCard.path())));
+    await cs.getByText(/Extensions and character book are retained/).waitFor();
+    page.once('dialog', dialog=>dialog.accept());
+    await cs.getByLabel('Import V2 JSON or PNG').setInputFiles(path.join(root,'tests/fixtures/character-card-utils-john.json'));
+    await check(page,()=>document.querySelector('#character-studio input[required]:not([pattern])')?.value === 'John' || [...document.querySelectorAll('#character-studio input')].some(input=>input.value==='John'));
+    await cs.getByText(/Extensions and character book are retained/).waitFor();
+    await cs.getByLabel('Record ID (stable file ID)').fill('john-import'); await capture(page,'15-v2-import');
+    await cs.getByRole('button',{name:'Save',exact:true}).click();
+    const downloaded=page.waitForEvent('download'); await cs.getByRole('button',{name:'Export JSON'}).click();
+    assert.equal((await downloaded).suggestedFilename(),'john-import.json');
     assert.deepEqual(external, []); assert.deepEqual(errors, []);
     console.log(`Browser smoke and process-restart lifecycle passed (${browser.version()}), 1440×900 / 1280×720 / 390×844; default Chat ${desktop}% wide`);
   } finally {

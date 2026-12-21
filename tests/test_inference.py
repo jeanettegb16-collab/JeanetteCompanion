@@ -136,6 +136,7 @@ class InferenceTests(unittest.TestCase):
 
     def test_manual_model_and_character_history_survive_app_restart(self):
         prompts = []
+        sent_bodies = []
         discovery_available = True
 
         def handler(req):
@@ -148,6 +149,7 @@ class InferenceTests(unittest.TestCase):
             self.assertEqual(req.url.path, "/v1/chat/completions")
             payload = json.loads(req.content)
             self.assertEqual(payload["model"], "manual-model")
+            sent_bodies.append(payload)
             prompts.append(payload["messages"])
             return httpx.Response(200, json={"model": "manual-model", "choices": [
                 {"message": {"role": "assistant", "content": f"response {len(prompts)}"}}]})
@@ -161,7 +163,10 @@ class InferenceTests(unittest.TestCase):
             discovery_available = False
             self.assertEqual(c.get("/api/inference/models", headers=AUTH).status_code, 502)
             self.assertEqual(c.post("/api/settings/inference/test", headers=AUTH).json(), {"checked": "chat"})
-            first = c.post("/api/chat", headers=AUTH, json=first_body)
+            first_body['generation'] = {'top_p':0.87, 'frequency_penalty':0.2, 'presence_penalty':0, 'seed':17, 'stop':['END']}
+            reviewed = c.post('/api/chat/inspect', headers=AUTH, json=first_body).raise_for_status().json()
+            first = c.post("/api/chat", headers=AUTH, json={**first_body,'inspected':reviewed['payload_revision']})
+            self.assertEqual(reviewed['payload'], sent_bodies[-1])
             self.assertEqual(first.status_code, 200, first.text)
             tid = first.json()["thread_id"]
 

@@ -102,7 +102,7 @@ export function createStudio(host, kind, request, signal, loadArt, {onChanged, o
             });
           }
           function sync() { state[key] = rows.filter(row => row.content.trim()).map(row => greeting ? row.content : row); changed(); }
-          body.append(el('small', greeting ? 'Stored only until Batch 3.' : 'New character conversations use these turns.'), container,
+          body.append(el('small', greeting ? 'Opening alternatives: select a zero-based index in the conversation console before the first send.' : 'New character conversations use these turns.'), container,
             button(greeting ? 'Add alternate greeting' : 'Add initial message', () => { if (rows.length >= 80) return; rows.push({author: 'ai', content: ''}); renderRows(); changed(); container.lastElementChild.querySelector('textarea').focus(); }));
           renderRows(); continue;
         }
@@ -115,7 +115,7 @@ export function createStudio(host, kind, request, signal, loadArt, {onChanged, o
           changed();
         };
         body.append(label(labels[key], input));
-        body.append(el('small', active[kind].has(key) ? 'Used by inference now.' : visual.has(key) ? 'Record or presentation field.' : 'Stored only; not sent to inference until Batch 3 integration.'));
+        body.append(el('small', active[kind].has(key) ? 'Used by inference now.' : visual.has(key) ? 'Record or presentation field.' : 'Available for captured character-mode preparation.'));
       }
     }
     const art = section('Artwork and framing', false);
@@ -173,11 +173,22 @@ export function createStudio(host, kind, request, signal, loadArt, {onChanged, o
     form.onsubmit = event => {
       event.preventDefault();
       execute(async () => {
+        let saveRevision=record.revision || null;
+        if(record.imported && data.records.some(r=>r.id===id.value.trim())){
+          const existing=await request(recordPath(id.value.trim()),{signal});
+          if(!confirm(`Replace imported fields on ${existing.fields.name} (${existing.id})? A backup will be kept.`)) return;
+          saveRevision=existing.revision;
+        }
         const saved = await request(recordPath(id.value.trim()), {method: 'PUT', signal,
-          body: {fields: state, revision: record.revision || null, duplicate_from: record.duplicateFrom || null}});
+          body: {fields: state, revision: saveRevision, duplicate_from: record.duplicateFrom || null}});
         show(saved); await refresh(); onChanged(); status.textContent = saved.backup ? `Saved. Backup: ${saved.backup}` : 'Saved';
       });
     };
+    if (character && record.revision) for(const fmt of ['json','png']) actions.append(button(`Export ${fmt.toUpperCase()}`,()=>execute(async()=>{
+      const data=await request(`/api/cards/${encodeURIComponent(record.id)}/export/${fmt}`,{signal,raster:fmt==='png'});
+      const url=URL.createObjectURL(fmt==='png'?data:new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      const link=el('a','',{href:url,download:`${record.id}.${fmt}`}); link.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+    })));
     id.oninput = changed;
     actions.append(save, button('Cancel', () => { if (canLeave()) { show(record); status.textContent = 'Changes discarded'; } }),
       button('Preview record', () => { previewText(); preview.hidden = !preview.hidden; }));
@@ -200,8 +211,8 @@ export function createStudio(host, kind, request, signal, loadArt, {onChanged, o
     if (!record.revision && !record.duplicateFrom) status.textContent = '';
   }
   async function read(id) { show(await request(recordPath(id), {signal})); }
-  function open(id, verified = false) {
-    if (!verified && !canLeave()) return;
+  function open(id) {
+    if (!canLeave()) return;
     return execute(async () => {
       if (id) await read(id); else show({fields: {}});
       await refresh();
@@ -209,8 +220,13 @@ export function createStudio(host, kind, request, signal, loadArt, {onChanged, o
     });
   }
   side.append(button(`New ${singular}`, () => open('')), label('Search records', search), list, deleted);
+  if(character){ const file=el('input','',{type:'file',accept:'.json,.png'}); side.append(label('Import V2 JSON or PNG',file));
+    file.onchange=()=>{const blob=file.files[0]; file.value=''; if(!blob||!canLeave())return;
+      execute(async()=>{ if(blob.size>16*1024*1024)throw Error('Card exceeds 16 MiB'); const preview=await request('/api/cards/import-preview',{method:'POST',signal,upload:blob});
+        show({fields:preview.fields, imported:true}); changed(); status.textContent=preview.compatibility+' Review fields, choose an ID, then Save.'; }); };
+  }
   search.oninput = renderList; grid.append(side, editor);
   host.replaceChildren(el('h1', `${character ? 'Character' : 'Persona'} Studio`, {className: 'panel-title'}), status, grid);
   signal.addEventListener('abort', () => { release(); host.replaceChildren(); }, {once: true});
-  return {open, canLeave, discard() { if (dirty && current) show(current); }, get dirty() { return dirty; }, load() { if (!current) open('', true); }};
+  return {open, canLeave, discard() { if (dirty && current) show(current); }, get dirty() { return dirty; }, load() { if (!current) open(''); }};
 }

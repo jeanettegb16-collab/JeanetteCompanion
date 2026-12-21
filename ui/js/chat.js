@@ -1,17 +1,18 @@
+import {inspector} from './inspector.js';
 import {$} from './api.js';
 
 import {message, artworkCache, applyFraming} from './message.js';
 
 export function createChat(request, signal, {closeDrawer, onGeneration, onReply, loadArt}) {
   loadArt ??= artworkCache(request, signal);
-  function line(role, text, label, timestamp) {
+  function line(role, text, label, timestamp, bindingView = binding) {
     const who = role === 'user' ? 'persona' : 'character';
     const normal = role === 'user' || role === 'bot';
-    const speaker = normal && binding ? binding[`${who}_snapshot`]?.display_name || binding[`${who}_snapshot`]?.name || binding[`${who}_id`] : label;
-    const digest = normal && binding?.artwork?.version === 1 && binding.artwork[`${who}_avatar`];
-    return message(role, text, String(speaker || label), digest, loadArt, timestamp, binding?.[`${who}_snapshot`]?.artwork?.avatar);
+    const speaker = normal && bindingView ? bindingView[`${who}_snapshot`]?.display_name || bindingView[`${who}_snapshot`]?.name || bindingView[`${who}_id`] : label;
+    const digest = normal && bindingView?.artwork?.version === 1 && bindingView.artwork[`${who}_avatar`];
+    return message(role, text, String(speaker || label), digest, loadArt, timestamp, bindingView?.[`${who}_snapshot`]?.artwork?.avatar);
   }
-  let cards = [], personas = [], threads = [], binding, history = [], revision = 0;
+  let cards = [], personas = [], threads = [], binding, history = [], hasSavedTurns = false, revision = 0;
   let ready = false, sending = false, loading = false, threadRead, artworkRead, artUrl;
   const on = (node, event, callback) => node.addEventListener(event, callback, {signal});
   const log = $('log'), messages = $('messages');
@@ -31,14 +32,19 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   function same(view) { return !signal.aborted && view === revision; }
   const cardId = () => binding ? binding.character_id : $('character').value;
   const personaId = () => binding ? binding.persona_id : $('persona').value;
-  const validBinding = () => !binding || (cards.some(c => c.id === cardId()) && (personaId() === '(none)' || personas.some(p => p.id === personaId())));
+  const validBinding = () => !binding || Boolean(binding.active_binding);
+  const requestBody = turn => ({character_id:cardId(), persona_id:personaId() || null, thread_id:binding?.thread_id || null, messages:[turn]});
+  const panel = inspector(request,signal,()=>({binding,cards,personas,hasSavedTurns,body:()=>requestBody({role:'user',content:$('draft').value.trim()})}),async id=>{ const draft=$('draft').value; await open(id); if(binding?.thread_id===id) $('draft').value=draft; });
+  on($('draft'),'input',()=>panel.invalidate());
+  const presentation = snap => snap && ({character_id:snap.character.id, persona_id:snap.persona.id,character_snapshot:snap.character.presentation,persona_snapshot:snap.persona.presentation,artwork:{version:1,...snap.character.art,...snap.persona.art}});
   function controls() {
+    $('inspect-chat').disabled = !cardId() || loading || sending;
     $('send').disabled = !ready || loading || sending || !validBinding();
     $('character').disabled = $('persona').disabled = Boolean(binding) || loading || sending || !ready;
     $('thread-label').textContent = binding?.thread_id ?? (loading ? 'OPENING…' : 'NEW SESSION');
     $('binding').textContent = !binding ? 'Select identities before sending.' : validBinding() ?
-      `Saved identity: ${binding.character_id} / ${binding.persona_id}. This build still uses live prompt and card data.` :
-      `Saved identity: ${binding.character_id} / ${binding.persona_id}. A record is missing; history is read-only.`;
+      `Saved identity: ${binding.character_id} / ${binding.persona_id}. Bound revision ${binding.active_binding.slice(0,12)}.` :
+      `Saved identity: ${binding.character_id} / ${binding.persona_id}. Legacy prompt unknown. Initialize from Inspect / configure.`;
     $('readout').textContent = binding ? `Character: ${cardId()} · Persona: ${personaId()} · Saved model: ${binding.model || 'not recorded'}` :
       cardId() ? `Character: ${cardId()} · Persona: ${personaId() || 'default'}` : 'Raw chat · transcript kept until this session changes';
   }
@@ -131,11 +137,11 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
     try {
       const result = await request(`/api/threads/${encodeURIComponent(id)}`, {signal: controller.signal});
       if (!same(view)) return;
-      binding = result.meta; history = [];
+      panel.reset(); hasSavedTurns = result.messages.length > 0; binding = {...result.meta, ...presentation(result.meta.binding_revisions?.[result.meta.active_binding])}; history = [];
       $('draft').value = '';
       const fragment = document.createDocumentFragment();
       for (const m of result.messages) fragment.append(line(m.role === 'user' ? 'user' : 'bot', m.content,
-        m.role === 'user' ? 'You' : 'Assistant', m.ts));
+        m.role === 'user' ? 'You' : 'Assistant', m.ts, presentation(result.meta.binding_revisions?.[m.binding_ref]) || result.meta));
       replaceMessages(fragment); end();
       identities(); list(); showArtwork(); log.focus({preventScroll: true});
       announce(`Opened conversation with ${result.messages.length} messages`);
@@ -145,7 +151,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   }
   function fresh(focus = true) {
     threadRead?.abort(); ++revision; loading = false;
-    binding = null; history = []; $('draft').value = ''; replaceMessages();
+    panel.reset(); hasSavedTurns = false; binding = null; history = []; $('draft').value = ''; replaceMessages();
     add('sys', 'New session. Choose a character and persona in the library, or send a raw message.');
     identities(); list(); showArtwork();
     if (focus) { closeDrawer(false); $('draft').focus(); }
@@ -159,10 +165,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
     draft.value = ''; sending = true; controls(); onGeneration(true); end();
     const provisional = add('user', text, old?.persona_snapshot?.name || (id && personas.find(p => p.id === pid)?.name) || 'You'); announce('Waiting for response');
     try {
-      const result = await request('/api/chat', {method: 'POST', body: id ? {
-        character_id: id, persona_id: pid || null, thread_id: old?.thread_id || null,
-        messages: [turn], max_tokens: 1024
-      } : {messages: [...history, turn], max_tokens: 512}});
+      const result = await request('/api/chat', {method: 'POST', body: id ? {...requestBody(turn), ...panel.outgoing()} : {messages: [...history, turn], max_tokens: 512}});
       if (signal.aborted) return;
       const response = id ? result.response : result;
       const content = response?.choices?.[0]?.message?.content;
@@ -171,7 +174,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
       if (id) refreshThreads();
       if (!same(view)) return;
       if (id) {
-        binding = result.binding;
+        panel.reset(); hasSavedTurns = true; binding = result.binding;
         provisional.releaseArtwork?.();
         provisional.replaceWith(line('user', text, 'You', result.saved_at[0]));
         identities(); list();

@@ -63,4 +63,9 @@ def load_config() -> dict:
         if value and not os.path.isabs(value):
             paths[key] = os.path.join(root, value)
 
+    local_path = os.path.join(paths.get('data', os.path.join(root, 'data')), 'local-inference', 'config.yaml')
+    if os.path.isfile(local_path):
+        with open(local_path, encoding='utf-8-sig') as f:
+            config['local_inference'] = yaml.safe_load(f) or {}
+
     return config

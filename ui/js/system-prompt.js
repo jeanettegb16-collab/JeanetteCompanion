@@ -24,7 +24,7 @@ export function createSystemPrompt(host, request, signal) {
     if (!record.is_set) status.textContent = 'No local prompt is set; character mode is using the shipped default.';
     const list = await request('/api/settings/backups', {signal});
     backups.replaceChildren(new Option('Select a backup', ''), ...list.backups.filter(b => /^system~|^system_prompt_/.test(b.name)).reverse()
-      .map(b => new Option(`${b.modified} · ${b.name}`, b.name)));
+      .map(b => new Option(`${b.modified} - ${b.name}${b.source ? ' (legacy location)' : ''}`, JSON.stringify({backup: b.name, source: b.source}))));
   }
   const save = el('button', 'Save system prompt', {type: 'submit', className: 'primary'});
   actions.append(save, button('Cancel', () => { if (!dirty() || confirmDiscard()) discard(); }),
@@ -32,7 +32,7 @@ export function createSystemPrompt(host, request, signal) {
   const restore = button('Restore selected backup', () => {
     if (!backups.value || (dirty() && !confirmDiscard()) || !confirm('Replace the saved system prompt with this backup?')) return;
     execute(async () => {
-      await request('/api/settings/restore', {method: 'POST', signal, body: {backup: backups.value}});
+      await request('/api/settings/restore', {method: 'POST', signal, body: JSON.parse(backups.value)});
       await read(); status.textContent = 'Backup restored';
     });
   });

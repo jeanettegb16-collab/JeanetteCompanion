@@ -1,5 +1,6 @@
 """
-Persistent conversation storage (M1-A). JSONL, one file per thread.
+Persistent JSONL conversations. Version-1 records may contain legacy identity headers,
+thread-owned prompt revisions and optional message binding references.
 
 Layout: data/threads/<thread_id>.jsonl
     line 1 : {"type": "meta", ...} - full metadata plus COMPLETE snapshots
@@ -74,6 +75,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from companion.core import bindings as B
 from companion.config import get_project_root
 from companion.core.paths import contained_path, is_file_component, resolved_path_key
 
@@ -356,6 +358,8 @@ def get_thread(thread_id: str, threads_dir: Optional[str] = None) -> Thread:
     messages = [_parse_msg(thread_id, i, _parse_record(thread_id, i, ln))
                 for i, ln in enumerate(lines[1:], start=2)]
 
+    if not B.validate(meta, messages):
+        raise CorruptThreadError("Invalid thread binding revisions")
     if meta["message_count"] != len(messages):
         raise CorruptThreadError(
             f"thread {thread_id!r}: message_count mismatch "
@@ -365,7 +369,7 @@ def get_thread(thread_id: str, threads_dir: Optional[str] = None) -> Thread:
 
 def create_thread(character, persona, model: Optional[str] = None,
                   threads_dir: Optional[str] = None,
-                  thread_id: Optional[str] = None) -> Thread:
+                  thread_id: Optional[str] = None, *, snapshot=None) -> Thread:
     """Create a new thread, snapshotting the FULL card and persona configs.
 
     An explicit thread_id may be supplied (validated like any id). A
@@ -399,14 +403,13 @@ def create_thread(character, persona, model: Optional[str] = None,
             "persona_snapshot": persona.raw,
         }
         # Optional, server-authored extension of the original binding (never YAML-supplied).
-        from companion.core.artwork import capture, display_slot
+        from companion.core.prompt import SHIPPED_SYSTEM_PROMPT
         try:
-            meta['artwork'] = {'version': 1, 'character_avatar': capture(character, 'avatar', threads_dir),
-                               'persona_avatar': capture(persona, 'avatar', threads_dir),
-                               'display': capture(character, display_slot(character), threads_dir) if display_slot(character) else None,
-                               'background': capture(character, 'background', threads_dir) if 'background' in (character.raw.get('artwork') or {}) or character.raw.get('display') else None}
+            snapshot = snapshot or dict(B.capture(character, persona, SHIPPED_SYSTEM_PROMPT, threads_dir), global_source='shipped')
+            B.install(meta, snapshot)
+            meta['artwork'] = B.presentation(snapshot)['artwork']
         except (ValueError, OSError):
-            raise ThreadWriteError('Artwork archive could not be written') from None
+            raise ThreadWriteError('Binding could not be archived') from None
         _write_atomic(path, [meta])
     return Thread(meta=meta, messages=[])
 
@@ -428,6 +431,8 @@ def append_message(thread_id: str, role: str, content: str,
 
         msg = {"type": "msg", "role": role, "content": content, "ts": _now()}
         meta = dict(thread.meta)
+        if "active_binding" in meta:
+            msg["binding_ref"] = meta["active_binding"]
         meta["updated_at"] = msg["ts"]
         meta["message_count"] = len(thread.messages) + 1
         if model:
@@ -449,7 +454,10 @@ def list_threads(threads_dir: Optional[str] = None) -> list:
         try:
             thread = get_thread(thread_id, threads_dir)
             entry = {k: v for k, v in thread.meta.items()
-                     if k not in ("character_snapshot", "persona_snapshot")}
+                     if k not in ("character_snapshot", "persona_snapshot", "binding_revisions")}
+            if "active_binding" in thread.meta:
+                snap = thread.meta["binding_revisions"][thread.meta["active_binding"]]
+                entry.update(character_id=snap["character"]["id"], persona_id=snap["persona"]["id"])
             entry["ok"] = True
         except ThreadError as e:
             entry = {"thread_id": thread_id, "ok": False, "error": str(e)}

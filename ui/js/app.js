@@ -2,11 +2,12 @@ import {$, createApi} from './api.js';
 import {createLayout} from './layout.js';
 import {createChat} from './chat.js';
 import {createInference} from './inference.js';
+import {createLocalInference} from './local-inference.js';
 import {artworkCache} from './message.js';
 import {createStudio, confirmDiscard} from './studio.js';
 import {createSystemPrompt} from './system-prompt.js';
 
-const workspaceIds = ['chat', 'inference', 'appearance-workspace', 'character-studio', 'persona-studio', 'system-prompt'];
+const workspaceIds = ['chat', 'inference', 'local-inference', 'appearance-workspace', 'character-studio', 'persona-studio', 'system-prompt'];
 
 const storageKey = 'jc_session_token';
 const header = document.querySelector('.topbar');
@@ -66,9 +67,10 @@ async function unlock(token) {
     onSettings: model => { if (model !== configuredModel) returnedModel = ''; configuredModel = model; updateModel(); },
     onTest
   });
+  const localInference = createLocalInference(request, signal);
   let selected;
   const studioOptions = {onChanged: chat.refreshIdentities, onUse(kind, id) {
-    selected?.session?.discard(); select('chat', true); chat.choose(kind, id);
+    if (select('chat', true)) chat.choose(kind, id);
   }};
   const characterStudio = createStudio($('character-studio'), 'characters', request, signal, loadArt, studioOptions);
   const personaStudio = createStudio($('persona-studio'), 'personas', request, signal, loadArt, studioOptions);
@@ -86,7 +88,7 @@ async function unlock(token) {
     for (const action of ['create', 'edit']) on($(`${action}-${kind}`), 'click', () => {
       const id = action === 'edit' ? $(kind).value : '';
       if (action === 'edit' && (!id || id === '(none)')) return;
-      if (select(`${kind}-studio`, true, false)) studio.open(id, true);
+      if (select(`${kind}-studio`, true, false)) studio.open(id);
     });
   }
   on($('edit-system-prompt'), 'click', () => select('system-prompt', true));
@@ -96,12 +98,14 @@ async function unlock(token) {
     {id: 'persona-studio', name: 'Persona Studio', session: personaStudio, load: personaStudio.load},
     {id: 'system-prompt', name: 'System prompt', session: systemPrompt, load: systemPrompt.load},
     {id: 'inference', name: 'Inference', load: inference.load},
+    {id: 'local-inference', name: 'Local Inference', load: localInference.load, leave: localInference.pause},
     {id: 'appearance-workspace', name: 'Appearance'}
   ];
   function select(id, focus = false, load = true) {
     if (selected?.id === id) return true;
     if (selected?.session && !selected.session.canLeave()) return false;
     selected?.session?.discard();
+    selected?.leave?.();
     selected = workspaces.find(entry => entry.id === id);
     layout.closeDrawer(false);
     for (const entry of workspaces) {

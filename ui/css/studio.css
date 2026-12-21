@@ -17,3 +17,6 @@
 .studio-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
 :is(#character-studio,#persona-studio) > .hint { padding-inline:var(--space); }
 @media(max-width:720px) { .studio-grid { grid-template-columns:minmax(0,1fr); } .studio-sidebar { position:static; max-height:14rem; } }
+
+#inspector { width:min(48rem,90vw); max-height:78vh; overflow:auto; background:var(--bg,#17131e); color:inherit; border:1px solid currentColor; }
+#inspector::backdrop {background:#090714bb} #inspector pre {white-space:pre-wrap;overflow-wrap:anywhere} #inspector label {display:grid;margin:.4em 0} #inspector-body {overflow-wrap:anywhere}

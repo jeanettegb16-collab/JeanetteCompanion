@@ -28,6 +28,8 @@ from fastapi.staticfiles import StaticFiles
 from companion.config import load_config, get_project_root
 from companion.core.inference import InferenceError
 from companion.core.inference_settings import InferenceSettings
+from companion.core.local_inference import LocalInference
+from companion.routers.local_inference import create_local_inference_router
 from companion.routers.chat import create_chat_router
 from companion.routers.characters import create_characters_router
 from companion.routers.common import make_auth_dependency as make_check
@@ -50,6 +52,7 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
         return inference.client if inference is not None else client
 
     token = config.get("env", {}).get("ui_auth_token") or ""
+    local_inference = LocalInference(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -62,7 +65,10 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
         )
         if not token.strip():
             log.warning("UI_AUTH_TOKEN is missing or blank - protected API requests will be denied")
-        yield
+        try:
+            yield
+        finally:
+            local_inference.stop()
 
     app = FastAPI(title="Jeanette's Companion", version="0.2.1-m1.2a", lifespan=lifespan)
 
@@ -74,6 +80,7 @@ def create_app(config: Optional[dict] = None, client=None) -> FastAPI:
     app.include_router(create_characters_router(config))
     app.include_router(create_personas_router(config))
     app.include_router(create_settings_router(config, inference=inference))
+    app.include_router(create_local_inference_router(config, local_inference))
     app.include_router(create_threads_router(config))
     app.include_router(create_preferences_router(config))
 
