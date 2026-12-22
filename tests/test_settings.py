@@ -13,6 +13,7 @@ Run with: venv\Scripts\python.exe tests\test_settings.py
 import os
 import shutil
 import sys
+import unittest
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -22,7 +23,6 @@ from fastapi.testclient import TestClient
 
 from companion.core import characters as C
 from companion.core import personas as P
-from companion.core import prompt as PR
 from companion.routers.chat import create_chat_router
 from companion.routers.settings import create_settings_router
 from companion.routers.threads import create_threads_router
@@ -55,22 +55,11 @@ TOKEN = "test-token"
 CONFIG = {"env": {"ui_auth_token": TOKEN, "host": "127.0.0.1", "port": 8600}}
 H = {"X-Auth-Token": TOKEN}
 
-FAILURES = []
 
 
-def check(name, fn):
-    try:
-        fn()
-        print(f"  PASS  {name}")
-    except AssertionError as e:
-        FAILURES.append(name)
-        print(f"  FAIL  {name}: {e}")
-    except Exception as e:
-        FAILURES.append(name)
-        print(f"  ERROR {name}: {e.__class__.__name__}: {e}")
 
 
-def make_env(tmp):
+def make_env(tmp, context_limit=32768):
     cards = os.path.join(tmp, "cards")
     personas = os.path.join(tmp, "personas")
     threads = os.path.join(tmp, "threads")
@@ -87,10 +76,11 @@ def make_env(tmp):
     with open(sp, "w", encoding="utf-8") as f:
         f.write("# Base\nBe kind.\n")
     fake = FakeClient()
+    config = {**CONFIG, "paths": {"system_prompt": sp}, "context": {"max_tokens": context_limit}}
     app = FastAPI()
-    app.include_router(create_chat_router(CONFIG, fake, cards_dir=cards,
+    app.include_router(create_chat_router(config, fake, cards_dir=cards,
                                           personas_dir=personas, threads_dir=threads))
-    app.include_router(create_settings_router(CONFIG, cards_dir=cards,
+    app.include_router(create_settings_router(config, cards_dir=cards,
                                               personas_dir=personas, backups_dir=backups,
                                               system_prompt_path=sp))
     app.include_router(create_threads_router(CONFIG, threads_dir=threads))
@@ -224,7 +214,7 @@ def test_persona_edit():
         shutil.rmtree(tmp)
 
 
-def test_prompt_preview_matches_core_exactly():
+def test_prompt_preview_matches_character_inspection():
     tmp = tempfile.mkdtemp()
     try:
         c, d, _ = make_env(tmp)
@@ -233,14 +223,13 @@ def test_prompt_preview_matches_core_exactly():
         assert r.status_code == 200, r.text
         body = r.json()
 
-        # independent expectation straight from core (what chat actually sends)
-        sp = open(d["sp"], encoding="utf-8").read()
-        card = C.load_card("aria", d["cards"])
-        persona = P.load_persona("jeanette", d["personas"])
-        expected_layers = PR.build_system_layers(sp, card, persona)
-        expected_assembled = PR.assemble_messages(sp, card, persona, [], include_initial=True)
-        assert body["layers"] == expected_layers
-        assert body["assembled"] == expected_assembled
+        inspected = c.post('/api/chat/inspect', headers=H,
+                           json={'character_id': 'aria', 'persona_id': 'jeanette', 'messages': []})
+        assert inspected.status_code == 200, inspected.text
+        report = inspected.json()
+        expected_layers = [layer['content'] for layer in report['layers']]
+        assert body['layers'] == expected_layers
+        assert body['assembled'] == report['payload']['messages']
 
         # structural invariants: single leading system message, reminder last layer,
         # initial messages included for a new thread
@@ -438,28 +427,22 @@ def test_concurrent_edits_preserve_both_fields_and_the_backup_chain():
         assert (intermediate["name"] == changed.name) != (intermediate["instruction"] == changed.instruction)
 
 
+def test_prompt_preview_honors_small_configured_limit():
+    with tempfile.TemporaryDirectory() as tmp:
+        client, _, _ = make_env(tmp, context_limit=1100)
+        identities = {'character_id': 'aria', 'persona_id': 'jeanette'}
+        preview = client.post('/api/prompt/preview', headers=H, json=identities)
+        inspect = client.post('/api/chat/inspect', headers=H, json={**identities, 'messages': []})
+        assert preview.status_code == inspect.status_code == 400
+        assert preview.json()['detail'] == inspect.json()['detail']
+
+
+
+def load_tests(loader, suite, pattern):
+    suite.addTests(unittest.FunctionTestCase(fn) for name, fn in sorted(globals().items())
+                   if name.startswith('test_') and callable(fn))
+    return suite
+
+
 if __name__ == "__main__":
-    print("M1-C batch 1 settings tests")
-    print("----------------------------------------")
-    check("auth required on settings routes", test_auth_required)
-    check("system prompt get/put roundtrip + backup", test_system_prompt_roundtrip)
-    check("invalid system prompt leaves file intact", test_system_prompt_invalid_leaves_file_intact)
-    check("backups never overwritten", test_backups_never_overwritten)
-    check("restore works and is itself reversible", test_restore_is_reversible)
-    check("typed restores disambiguate targets and preserve legacy backups", test_typed_backups_and_ambiguous_legacy_restore)
-    check("unsafe restore targets and invalid backups change no files", test_rejected_restores_do_not_change_targets_or_create_backups)
-    check("settings edits cannot write through escaping targets", test_settings_reject_escaping_targets)
-    check("concurrent settings edits preserve fields and backup chain", test_concurrent_edits_preserve_both_fields_and_the_backup_chain)
-    check("partial character edit preserves other fields", test_character_partial_edit_preserves_other_fields)
-    check("invalid character edit rejected, file intact", test_character_invalid_edit_rejected_intact)
-    check("persona edit + unknown persona 404", test_persona_edit)
-    check("prompt preview matches core assembly exactly", test_prompt_preview_matches_core_exactly)
-    check("temperature omitted -> card default", test_temperature_omitted_uses_card_default)
-    check("temperature explicit -> overrides card", test_temperature_explicit_overrides_card)
-    check("raw mode temperature omitted -> 0.7", test_raw_mode_temperature_omitted_defaults_07)
-    check("actual model recorded in thread meta", test_model_metadata_recorded)
-    print("----------------------------------------")
-    if FAILURES:
-        print(f"FAILURES ({len(FAILURES)}): {FAILURES}")
-        sys.exit(1)
-    print("ALL PASS")
+    unittest.main()

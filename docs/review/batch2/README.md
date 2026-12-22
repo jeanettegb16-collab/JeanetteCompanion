@@ -1,5 +1,7 @@
 # M1.2 Batch 2 review: Native Studios and global prompt
 
+Historical checkpoint report. For the subsequent behavior and test totals, see the [Batch 3 review](../batch3/README.md).
+
 Baseline: `73c659b`. This checkpoint contains Batch 2 only. It continues the existing FastAPI, YAML/JSONL, native browser modules and Seraphis presentation; there are no migrations to run or production frontend build steps.
 
 ## What to review

@@ -5,56 +5,18 @@ from io import BytesIO
 import os
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from companion.core import artwork, characters, paths, personas, threads
-from companion.routers.chat import create_chat_router
-from companion.routers.settings import create_settings_router
-from companion.routers.studio import create_studio_router
-from companion.routers.threads import create_threads_router
 
-H = {'X-Auth-Token': 'fixture'}
+from studio_fixture import H, StudioFixture, raster
 
 
-def raster(size=(8, 8), color='green'):
-    buf = BytesIO()
-    Image.new('RGB', size, color).save(buf, 'PNG')
-    return buf.getvalue()
-
-
-class StudioTests(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.cards, self.personas, self.threads, self.backups = [str(self.root / n) for n in ('cards', 'personas', 'threads', 'backups')]
-        self.prompt = self.root / 'system_prompt.md'
-        cfg = {'env': {'ui_auth_token': 'fixture'}, 'paths': {'system_prompt': str(self.prompt)}}
-        self.calls = []
-
-        class Provider:
-            def chat(_, messages, **kwargs):
-                self.calls.append(messages)
-                return {'choices': [{'message': {'content': 'Fixture response'}}]}
-
-        app = FastAPI()
-        app.include_router(create_studio_router(cfg, self.cards, self.personas, self.threads, self.backups))
-        app.include_router(create_chat_router(cfg, Provider(), self.cards, self.personas, self.threads))
-        app.include_router(create_settings_router(cfg, self.cards, self.personas, self.backups))
-        app.include_router(create_threads_router(cfg, self.threads))
-        self.http = self.enterContext(TestClient(app))
-
-    def call(self, method, path, **kwargs):
-        return self.http.request(method, '/api' + path, headers=H, **kwargs).raise_for_status().json()
-
-    def save(self, kind, identity, fields, **kwargs):
-        return self.call('PUT', f'/studio/{kind}/{identity}', json={'fields': fields, **kwargs})
-
+class StudioTests(StudioFixture, unittest.TestCase):
     def test_lifecycle_and_default_and_global_prompt(self):
         record = self.save('characters', 'pilot', {'name': 'Pilot', 'display_name': 'Station pilot', 'instruction': 'Fly the ship', 'system_prompt': 'Deferred override'})
         self.save('personas', 'engineer', {'name': 'Engineer', 'description': 'Keeps the engines running', 'instructions': 'Deferred persona instructions'})
@@ -66,11 +28,11 @@ class StudioTests(unittest.TestCase):
         reply = self.call('POST', '/chat', json=message)
         self.assertEqual(reply['binding']['character_snapshot']['display_name'], 'Station pilot')
         self.assertEqual(reply['binding']['persona_id'], 'engineer')
-        self.assertTrue(self.calls[0][0]['content'].startswith('Global fixture instruction\n\nFly the ship'))
-        self.assertNotIn('Deferred', self.calls[0][0]['content'])
+        self.assertTrue(self.calls[0][0]['content'].startswith('Global fixture instruction\n\nDeferred override\n\nFly the ship'))
+        self.assertIn('Deferred persona instructions', self.calls[0][0]['content'])
         old = self.call('PUT', '/settings/system-prompt', json={'content': ''})['backup']
         self.call('POST', '/chat', json=message)
-        self.assertTrue(self.calls[1][0]['content'].startswith('Fly the ship'))
+        self.assertTrue(self.calls[1][0]['content'].startswith('Deferred override'))
         blank = self.call('POST', '/settings/restore', json={'backup': old})['previous_backup']
         self.call('POST', '/settings/restore', json={'backup': blank})
         self.assertEqual(self.call('GET', '/settings/system-prompt')['content'], '')
@@ -166,6 +128,63 @@ class StudioTests(unittest.TestCase):
                 threads.create_thread(card, persona, thread_id='failed', threads_dir=self.threads)
         self.assertFalse((Path(self.threads) / 'failed.jsonl').exists())
         self.assertEqual(len(list(folder.iterdir())), 2)  # safe residual, not collected
+
+    def test_missing_artwork_reference_does_not_write_an_identity(self):
+        record = self.save('characters', 'pilot', {'name': 'Pilot', 'instruction': 'Fly'})
+        source = Path(self.cards, 'pilot.yaml')
+        original = source.read_bytes()
+        asset = dict(digest='a'*64, fit='cover', aspect='1:1', x=50, y=50, zoom=100)
+        response = self.http.put('/api/studio/characters/pilot', headers=H, json={
+            'revision': record['revision'], 'fields': {'artwork': {'avatar': asset}}})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('object is missing', response.json()['detail'])
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(self.call('GET', '/settings/backups')['backups'], [])
+
+    def test_default_persona_falls_back_after_deletion(self):
+        self.save('characters', 'pilot', {'name': 'Pilot', 'instruction': 'Fly'})
+        fallback = self.save('personas', 'default', {'name': 'Fallback'})
+        chosen = self.save('personas', 'crew', {'name': 'Crew'})
+        self.call('POST', '/studio/personas/crew/default')
+        req = {'character_id': 'pilot', 'messages': [{'role': 'user', 'content': 'Hello'}]}
+        self.assertEqual(self.call('POST', '/chat', json=req)['binding']['persona_id'], 'crew')
+        self.call('POST', '/studio/personas/crew/delete', json={'revision': chosen['revision']})
+        self.assertEqual(self.call('POST', '/chat', json=req)['binding']['persona_id'], 'default')
+        self.call('POST', '/studio/personas/default/delete', json={'revision': fallback['revision']})
+        self.assertEqual(self.call('POST', '/chat', json=req)['binding']['persona_id'], '(none)')
+
+
+class BackupLocationTests(StudioFixture, unittest.TestCase):
+    def setUp(self):
+        self.setup_studio_fixture(configured_backups=True)
+
+    def test_configured_writes_and_legacy_restore_with_colliding_names(self):
+        url = '/settings/system-prompt'
+        self.call('PUT', url, json={'content': 'Old local prompt'})
+        primary = self.root / 'configured-backups'
+        backup = self.call('PUT', url, json={'content': 'New local prompt'})['backup']
+        self.assertEqual((primary / backup).read_text(encoding='utf8'), 'Old local prompt')
+        legacy = Path(self.backups)
+        self.assertFalse(legacy.exists())
+        legacy.mkdir()
+        (legacy / backup).write_text('Legacy content', encoding='utf8')
+        name_only = 'system~system_prompt_20000101T000000Z.md.bak'
+        (legacy / name_only).write_text('Legacy unique', encoding='utf8')
+        entries = self.call('GET', '/settings/backups')['backups']
+        self.assertEqual({(b['name'], b.get('source')) for b in entries},
+                         {(backup, None), (backup, 'legacy'), (name_only, 'legacy')})
+        self.call('POST', '/settings/restore', json={'backup': backup})
+        self.assertEqual(self.call('GET', url)['content'], 'Old local prompt')
+        self.call('POST', '/settings/restore', json={'backup': name_only})
+        self.assertEqual(self.call('GET', url)['content'], 'Legacy unique')
+        result = self.call('POST', '/settings/restore', json={'backup': backup, 'source': 'legacy'})
+        self.assertEqual(self.call('GET', url)['content'], 'Legacy content')
+        self.assertEqual((primary / result['previous_backup']).read_text(encoding='utf8'), 'Legacy unique')
+        self.assertEqual((legacy / backup).read_text(encoding='utf8'), 'Legacy content')
+        card = self.save('characters', 'pilot', {'name': 'Pilot', 'instruction': 'Fly'})
+        saved = self.save('characters', 'pilot', {'name': 'Pilot II'}, revision=card['revision'])
+        self.assertTrue((primary / saved['backup']).is_file())
+        self.assertFalse((legacy / saved['backup']).exists())
 
 
 if __name__ == '__main__':

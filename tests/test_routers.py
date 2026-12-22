@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import unittest
 import tempfile
 import threading
 from unittest import mock
@@ -65,19 +66,8 @@ TOKEN = "test-token"
 CONFIG = {"env": {"ui_auth_token": TOKEN, "host": "127.0.0.1", "port": 8600}}
 H = {"X-Auth-Token": TOKEN}
 
-FAILURES = []
 
 
-def check(name, fn):
-    try:
-        fn()
-        print(f"  PASS  {name}")
-    except AssertionError as e:
-        FAILURES.append(name)
-        print(f"  FAIL  {name}: {e}")
-    except Exception as e:
-        FAILURES.append(name)
-        print(f"  ERROR {name}: {e.__class__.__name__}: {e}")
 
 
 def make_dirs(tmp):
@@ -430,6 +420,24 @@ def test_chat_duplicate_new_thread_id_concurrent():
         shutil.rmtree(tmp)
 
 
+def test_chat_provider_failure_identifies_saved_thread():
+    from companion.core.inference import InferenceError
+    with tempfile.TemporaryDirectory() as tmp:
+        c, _, fake = make_app(tmp)
+        body = {"character_id": "aria", "messages": [{"role": "user", "content": "Already saved"}]}
+        with mock.patch.object(fake, "chat", side_effect=InferenceError("provider unavailable")):
+            r = c.post("/api/chat", headers=H, json=body)
+        assert r.status_code == 502
+        assert r.json()["detail"] == "provider unavailable"
+        thread = c.get("/api/threads/" + r.headers["X-Companion-Saved-Thread"], headers=H)
+        assert [(m["role"], m["content"]) for m in thread.json()["messages"]] == [("user", "Already saved")]
+        invalid = c.post("/api/chat", headers=H, json={**body, "character_id": "missing"})
+        assert invalid.status_code == 404 and "X-Companion-Saved-Thread" not in invalid.headers
+        with mock.patch.object(fake, "chat", side_effect=InferenceError("provider unavailable")):
+            raw = c.post("/api/chat", headers=H, json={"messages": body["messages"]})
+        assert raw.status_code == 502 and "X-Companion-Saved-Thread" not in raw.headers
+
+
 def test_chat_assistant_write_failure_returns_500():
     """Batch 2: a failed assistant save is a 500 and the user turn survives."""
     from companion.core import threads as T
@@ -452,6 +460,7 @@ def test_chat_assistant_write_failure_returns_500():
         # the user turn was persisted BEFORE inference: it must still be there
         listing = c.get("/api/threads", headers=H).json()["threads"]
         assert len(listing) == 1, listing
+        assert r.headers["X-Companion-Saved-Thread"] == listing[0]["thread_id"]
         assert listing[0]["ok"] is True and listing[0]["message_count"] == 1, listing[0]
         t = T.get_thread(listing[0]["thread_id"], tdir)
         assert [m["content"] for m in t.messages] == ["guardame esto"], t.messages
@@ -493,28 +502,11 @@ def test_create_app_full_stack():
     assert len(fake.calls) == 1, "only the raw chat call should hit the client"
 
 
-def main():
-    print("M1-B router tests (batch 1+2)")
-    print("-" * 40)
-    check("auth required on all /api routes", test_auth_required)
-    check("missing and blank auth deny protected reads and writes", test_auth_fails_closed_without_configured_token)
-    check("characters list + detail + errors", test_characters_list_and_detail)
-    check("character media serving", test_character_media)
-    check("personas list + detail", test_personas_list_and_detail)
-    check("threads list/get/append + error mapping", test_threads_endpoints)
-    check("chat raw mode passthrough (old UI contract)", test_chat_raw_mode_passthrough)
-    check("chat character mode: create, continue, snapshots", test_chat_character_mode_new_thread_and_continuation)
-    check("chat character mode error mapping", test_chat_character_mode_errors)
-    check("chat turn holds thread: 409 overlaps, reads OK", test_chat_turn_holds_thread_and_refuses_overlaps)
-    check("chat duplicate new thread id raced -> 409", test_chat_duplicate_new_thread_id_concurrent)
-    check("chat assistant write failure -> 500, user turn kept", test_chat_assistant_write_failure_returns_500)
-    check("create_app full stack (health/raw chat/UI/models)", test_create_app_full_stack)
-    print("-" * 40)
-    if FAILURES:
-        print(f"{len(FAILURES)} FAILED: {FAILURES}")
-        sys.exit(1)
-    print("ALL PASS")
+def load_tests(loader, suite, pattern):
+    suite.addTests(unittest.FunctionTestCase(fn) for name, fn in sorted(globals().items())
+                   if name.startswith('test_') and callable(fn))
+    return suite
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

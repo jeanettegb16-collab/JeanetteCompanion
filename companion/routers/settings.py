@@ -17,7 +17,7 @@ reuse the same validators as their loaders. Inference keys are write-only;
 no settings response includes a credential.
 
 The preview endpoint calls the same functions the chat router uses
-(core.prompt.load_system_prompt / build_system_layers / assemble_messages),
+(core.prompt.load_system_prompt and core.preparation.prepare),
 so it reproduces the real inference assembly - not an approximation.
 
 Dependencies: core.{settings,characters,personas,prompt} + routers.common.
@@ -26,12 +26,13 @@ Interface: create_settings_router(config, cards_dir=None, personas_dir=None,
 """
 
 import os
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
+from companion.core import preparation
 from companion.core import characters as C
 from companion.core import personas as P
 from companion.core import prompt as PR
@@ -63,6 +64,7 @@ class PreviewIn(BaseModel):
 
 class RestoreIn(BaseModel):
     backup: str
+    source: Optional[Literal["legacy"]] = None
 
 
 _NO_PERSONA = P.Persona(id="(none)", name="the user", description="", raw={})
@@ -89,8 +91,7 @@ def _yaml_write_path(root: str, file_id: str) -> str:
 
 def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
                            backups_dir=None, system_prompt_path=None, inference=None) -> APIRouter:
-    if backups_dir is None and config.get('paths', {}).get('data'):
-        backups_dir = os.path.join(config['paths']['data'], 'backups')
+    backups_dir, legacy_backups = S.backup_roots(config, backups_dir)
     auth = make_auth_dependency(config.get("env", {}).get("ui_auth_token", ""))
     router = APIRouter(prefix="/api", tags=["settings"], dependencies=[Depends(auth)])
     if inference is not None:
@@ -135,7 +136,7 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
     @router.put("/settings/system-prompt")
     def put_system_prompt(body: SystemPromptIn):
         if body.content and not body.content.strip():
-            raise HTTPException(400, "Use an empty string to omit the global layer")
+            raise HTTPException(400, "Whitespace-only prompts are not accepted. Clear the editor completely to omit the global layer.")
         backup = None
         try:
             S.validate_size(body.content, S.MAX_SYSTEM_PROMPT_BYTES, "system prompt")
@@ -216,24 +217,38 @@ def create_settings_router(config: dict, cards_dir=None, personas_dir=None,
         except P.PersonaError as e:
             raise HTTPException(status_code=404, detail=str(e))
         system_prompt = load_prompt()
-        layers = PR.build_system_layers(system_prompt, card, persona)
-        assembled = PR.assemble_messages(system_prompt, card, persona, [],
-                                         include_initial=True)
-        return {"layers": layers, "assembled": assembled}
+        snap = {'character': {'id': card.id, 'prompt': {**card.raw, 'name': card.name}}, 'persona': {'id': persona.id, 'prompt': {**persona.raw, 'name': persona.name}}, 'global': system_prompt, 'overrides': {},
+                'context_limit': config.get('context', {}).get('max_tokens', 32768)}
+        try:
+            report = preparation.prepare(snap, [], [], None, {})
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {'layers': [layer['content'] for layer in report['layers']], 'assembled': report['payload']['messages']}
 
     # ------------------------------------------------------------- backups / restore
     @router.get("/settings/backups")
     def list_backups():
         try:
-            return {"backups": S.list_backups(backups_dir)}
+            with S.SETTINGS_LOCK:
+                entries = S.list_backups(backups_dir)
+                if legacy_backups:
+                    entries.extend({**item, "source": "legacy"} for item in S.list_backups(legacy_backups))
+                return {"backups": entries}
         except OSError:
             raise HTTPException(status_code=500, detail="could not list backups") from None
 
     @router.post("/settings/restore")
     def restore(body: RestoreIn):
         try:
-            result = S.restore_backup(body.backup, backups_dir, system_prompt_path=sp_path,
-                                      cards_dir=cards_dir, personas_dir=personas_dir)
+            with S.SETTINGS_LOCK:
+                if body.source and not legacy_backups:
+                    raise S.BackupNotFound("backup not found")
+                source = legacy_backups if body.source else backups_dir
+                if (not body.source and legacy_backups and
+                        not os.path.isfile(S.checked_file(backups_dir, body.backup))):
+                    source = legacy_backups
+                result = S.restore_backup(body.backup, backups_dir, system_prompt_path=sp_path,
+                                          cards_dir=cards_dir, personas_dir=personas_dir, backup_source=source)
         except S.BackupNotFound as e:
             raise HTTPException(status_code=404, detail=str(e)) from None
         except S.SettingsError as e:

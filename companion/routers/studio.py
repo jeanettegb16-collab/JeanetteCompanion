@@ -1,4 +1,6 @@
 """Native identity editors; existing public card/persona API contracts stay intact."""
+from fastapi.responses import Response
+from companion.core import card_v2 as V
 import hashlib
 import os
 import re
@@ -15,15 +17,14 @@ COMMON = ('name', 'display_name', 'description', 'notes', 'tags')
 FIELDS = {
     'characters': COMMON + ('tagline', 'personality', 'scenario', 'instruction', 'system_prompt',
                             'initial_messages', 'alternate_greetings', 'example_dialogue', 'reminder',
-                            'post_history_instructions', 'artwork'),
+                            'post_history_instructions', 'artwork', 'v2_metadata'),
     'personas': COMMON + ('appearance', 'background_text', 'instructions', 'artwork'),
 }
 LIST_FIELDS = ('tags', 'alternate_greetings', 'initial_messages')
 
 
 def create_studio_router(config, cards_dir=None, personas_dir=None, threads_dir=None, backups_dir=None):
-    if backups_dir is None and config.get('paths', {}).get('data'):
-        backups_dir = os.path.join(config['paths']['data'], 'backups')
+    backups_dir, _ = S.backup_roots(config, backups_dir)
     router = APIRouter(prefix='/api', dependencies=[Depends(make_auth_dependency(config.get('env', {}).get('ui_auth_token', '')))])
     cards_dir = cards_dir or C.default_cards_dir()
     personas_dir = personas_dir or P.default_personas_dir()
@@ -78,6 +79,48 @@ def create_studio_router(config, cards_dir=None, personas_dir=None, threads_dir=
             except OSError:
                 raise HTTPException(500, 'Artwork could not be saved') from None
 
+    @router.post('/cards/import-preview')
+    async def import_preview(request: Request):
+        if request.headers.get('content-type') != 'application/octet-stream':
+            raise HTTPException(415, 'Upload card bytes')
+        def preview(data):
+            fields, image = V.decode(data)
+            C._validate('preview', fields)
+            if image:
+                digest = A.upload(data, threads_dir)
+                frame = dict(digest=digest, fit='cover', aspect='3:4', x=50, y=50, zoom=100)
+                fields['artwork'] = {'card': frame, 'display': frame.copy(), 'avatar': dict(frame, aspect='1:1')}
+            S.validate_size(yaml.safe_dump(fields, allow_unicode=True), S.MAX_YAML_DOC_BYTES, 'character')
+            return {'fields':fields,'compatibility':'Omitted V2 fields use import defaults. Extensions and character book are retained as inert data. No scripts or retrieval. Native instruction defaults to Portray {{char}}.'}
+        async with limiter:
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data)+len(chunk)>A.LIMIT: raise HTTPException(413,'Card exceeds import limit')
+                data.extend(chunk)
+                if len(data)>A.LIMIT or (len(data)>=8 and not data.startswith(V.PNG) and len(data)>V.LIMIT): raise HTTPException(413,'Card exceeds import limit')
+            try:
+                return await run_in_threadpool(preview,bytes(data))
+            except (ValueError, TypeError, RecursionError, S.SettingsError) as e:
+                raise HTTPException(400,str(e)) from None
+
+    @router.get('/cards/{identity}/export/{fmt}')
+    def export_card(identity: str, fmt: str):
+        record = load_record(C.load_card,cards_dir,identity)
+        try:
+            card = V.export(record.raw)
+            if len(card)>V.LIMIT: raise ValueError('Card exceeds interchange limit')
+            if fmt=='json': return Response(card,media_type='application/json',headers={'Cache-Control':'no-store'})
+            if fmt!='png': raise ValueError('Choose JSON or PNG')
+            for slot in ('card','display','avatar'):
+                digest=A.capture(record,slot,threads_dir)
+                if not digest: continue
+                with open(A.object_path(threads_dir,digest),'rb') as stream: image=stream.read(A.LIMIT+1)
+                if image.startswith(V.PNG) and hashlib.sha256(image).hexdigest()==digest:
+                    return Response(V.embed(image,card),media_type='image/png',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+            raise ValueError('Assign PNG card, display or avatar artwork first')
+        except (OSError,ValueError) as e:
+            raise HTTPException(400,str(e)) from None
+
     @router.get('/studio/{kind}')
     def list_records(kind: str):
         root, _, _, _, _ = scope(kind)
@@ -128,9 +171,8 @@ def create_studio_router(config, cards_dir=None, personas_dir=None, threads_dir=
                 for key, value in fields.items():
                     if key == 'artwork':
                         A.validate_slots(value, slots)
-                        for assignment in value.values():
-                            if assignment and not os.path.isfile(A.object_path(threads_dir, assignment['digest'])):
-                                raise ValueError('Artwork object is missing')
+                    elif key == 'v2_metadata':
+                        V.inert(value)
                     elif key in LIST_FIELDS:
                         if not isinstance(value, list) or len(value) > 80:
                             raise ValueError(f'Invalid list for {key}')
@@ -142,6 +184,9 @@ def create_studio_router(config, cards_dir=None, personas_dir=None, threads_dir=
                 if not isinstance(merged.get('name'), str) or not merged['name'].strip():
                     raise ValueError('Name is required')
                 validate(identity, merged)
+                for assignment in merged.get('artwork', {}).values():
+                    if assignment and not os.path.isfile(A.object_path(threads_dir, assignment['digest'])):
+                        raise ValueError('Artwork object is missing')
                 text = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
                 S.validate_size(text, S.MAX_YAML_DOC_BYTES, label)
                 os.makedirs(root, exist_ok=True)

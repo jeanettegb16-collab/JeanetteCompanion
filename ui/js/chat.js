@@ -1,17 +1,18 @@
+import {inspector} from './inspector.js';
 import {$} from './api.js';
 
 import {message, artworkCache, applyFraming} from './message.js';
 
 export function createChat(request, signal, {closeDrawer, onGeneration, onReply, loadArt}) {
   loadArt ??= artworkCache(request, signal);
-  function line(role, text, label, timestamp) {
+  function line(role, text, label, timestamp, bindingView = binding) {
     const who = role === 'user' ? 'persona' : 'character';
     const normal = role === 'user' || role === 'bot';
-    const speaker = normal && binding ? binding[`${who}_snapshot`]?.display_name || binding[`${who}_snapshot`]?.name || binding[`${who}_id`] : label;
-    const digest = normal && binding?.artwork?.version === 1 && binding.artwork[`${who}_avatar`];
-    return message(role, text, String(speaker || label), digest, loadArt, timestamp, binding?.[`${who}_snapshot`]?.artwork?.avatar);
+    const speaker = normal && bindingView ? bindingView[`${who}_snapshot`]?.display_name || bindingView[`${who}_snapshot`]?.name || bindingView[`${who}_id`] : label;
+    const digest = normal && bindingView?.artwork?.version === 1 && bindingView.artwork[`${who}_avatar`];
+    return message(role, text, String(speaker || label), digest, loadArt, timestamp, bindingView?.[`${who}_snapshot`]?.artwork?.avatar);
   }
-  let cards = [], personas = [], threads = [], binding, history = [], revision = 0;
+  let cards = [], personas = [], threads = [], binding, history = [], hasSavedTurns = false, revision = 0;
   let ready = false, sending = false, loading = false, threadRead, artworkRead, artUrl;
   const on = (node, event, callback) => node.addEventListener(event, callback, {signal});
   const log = $('log'), messages = $('messages');
@@ -31,14 +32,20 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   function same(view) { return !signal.aborted && view === revision; }
   const cardId = () => binding ? binding.character_id : $('character').value;
   const personaId = () => binding ? binding.persona_id : $('persona').value;
-  const validBinding = () => !binding || (cards.some(c => c.id === cardId()) && (personaId() === '(none)' || personas.some(p => p.id === personaId())));
+  const validBinding = () => !binding || Boolean(binding.active_binding);
+  const requestBody = turn => ({character_id:cardId(), persona_id:personaId() || null, thread_id:binding?.thread_id || null, messages:[turn]});
+  const panel = inspector(request,signal,()=>({binding,cards,personas,hasSavedTurns,body:()=>requestBody({role:'user',content:$('draft').value.trim()})}),open);
+  on($('draft'),'input',()=>panel.invalidate());
+  const presentation = snap => snap && ({character_id:snap.character.id, persona_id:snap.persona.id,character_snapshot:snap.character.presentation,persona_snapshot:snap.persona.presentation,artwork:{version:1,...snap.character.art,...snap.persona.art}});
   function controls() {
+    $('inspect-chat').disabled = !cardId() || loading || sending;
+    $('draft').readOnly = loading;
     $('send').disabled = !ready || loading || sending || !validBinding();
     $('character').disabled = $('persona').disabled = Boolean(binding) || loading || sending || !ready;
     $('thread-label').textContent = binding?.thread_id ?? (loading ? 'OPENING…' : 'NEW SESSION');
     $('binding').textContent = !binding ? 'Select identities before sending.' : validBinding() ?
-      `Saved identity: ${binding.character_id} / ${binding.persona_id}. This build still uses live prompt and card data.` :
-      `Saved identity: ${binding.character_id} / ${binding.persona_id}. A record is missing; history is read-only.`;
+      `Saved identity: ${binding.character_id} / ${binding.persona_id}. Bound revision ${binding.active_binding.slice(0,12)}.` :
+      `Saved identity: ${binding.character_id} / ${binding.persona_id}. Legacy prompt unknown. Initialize from Inspect / configure.`;
     $('readout').textContent = binding ? `Character: ${cardId()} · Persona: ${personaId()} · Saved model: ${binding.model || 'not recorded'}` :
       cardId() ? `Character: ${cardId()} · Persona: ${personaId() || 'default'}` : 'Raw chat · transcript kept until this session changes';
   }
@@ -123,7 +130,10 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
       if (!signal.aborted && serial === listRevision) { threads = result.threads; list(); }
     } catch (error) { if (!signal.aborted && serial === listRevision) announce(`Library: ${error.message}`); }
   }
+  const discardDraft = () => !$('draft').value.trim() || window.confirm('Discard unsent message?');
   async function open(id) {
+    const switching = id !== binding?.thread_id;
+    if (switching && !discardDraft()) return;
     closeDrawer();
     threadRead?.abort();
     const view = ++revision, controller = threadRead = new AbortController();
@@ -131,11 +141,11 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
     try {
       const result = await request(`/api/threads/${encodeURIComponent(id)}`, {signal: controller.signal});
       if (!same(view)) return;
-      binding = result.meta; history = [];
-      $('draft').value = '';
+      panel.reset(); hasSavedTurns = result.messages.length > 0; binding = {...result.meta, ...presentation(result.meta.binding_revisions?.[result.meta.active_binding])}; history = [];
+      if (switching) $('draft').value = '';
       const fragment = document.createDocumentFragment();
       for (const m of result.messages) fragment.append(line(m.role === 'user' ? 'user' : 'bot', m.content,
-        m.role === 'user' ? 'You' : 'Assistant', m.ts));
+        m.role === 'user' ? 'You' : 'Assistant', m.ts, presentation(result.meta.binding_revisions?.[m.binding_ref]) || result.meta));
       replaceMessages(fragment); end();
       identities(); list(); showArtwork(); log.focus({preventScroll: true});
       announce(`Opened conversation with ${result.messages.length} messages`);
@@ -145,7 +155,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   }
   function fresh(focus = true) {
     threadRead?.abort(); ++revision; loading = false;
-    binding = null; history = []; $('draft').value = ''; replaceMessages();
+    panel.reset(); hasSavedTurns = false; binding = null; history = []; $('draft').value = ''; replaceMessages();
     add('sys', 'New session. Choose a character and persona in the library, or send a raw message.');
     identities(); list(); showArtwork();
     if (focus) { closeDrawer(false); $('draft').focus(); }
@@ -159,10 +169,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
     draft.value = ''; sending = true; controls(); onGeneration(true); end();
     const provisional = add('user', text, old?.persona_snapshot?.name || (id && personas.find(p => p.id === pid)?.name) || 'You'); announce('Waiting for response');
     try {
-      const result = await request('/api/chat', {method: 'POST', body: id ? {
-        character_id: id, persona_id: pid || null, thread_id: old?.thread_id || null,
-        messages: [turn], max_tokens: 1024
-      } : {messages: [...history, turn], max_tokens: 512}});
+      const result = await request('/api/chat', {method: 'POST', body: id ? {...requestBody(turn), ...panel.outgoing()} : {messages: [...history, turn], max_tokens: 512}});
       if (signal.aborted) return;
       const response = id ? result.response : result;
       const content = response?.choices?.[0]?.message?.content;
@@ -171,7 +178,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
       if (id) refreshThreads();
       if (!same(view)) return;
       if (id) {
-        binding = result.binding;
+        panel.reset(); hasSavedTurns = true; binding = result.binding;
         provisional.releaseArtwork?.();
         provisional.replaceWith(line('user', text, 'You', result.saved_at[0]));
         identities(); list();
@@ -181,19 +188,32 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
         add('bot', content, speaker, id ? result.saved_at[1] : undefined);
         if (!id) history.push(turn, {role: 'assistant', content});
         announce('Response received');
-      } else { add('err', 'Provider returned no usable response.'); announce('No usable response'); }
+      } else {
+        add('err', id ? 'Your message is saved, but the provider returned no usable reply. Continue without resending it.' : 'Provider returned no usable response.');
+        announce('No usable response');
+      }
     } catch (error) {
       if (signal.aborted) return;
       if (id) refreshThreads();
       if (same(view)) {
-        add('err', id ? `${error.message}. The user turn may already be saved; reopen the conversation before retrying.` : error.message);
-        announce(error.message);
+        if (id && error.savedThread) {
+          const notice = add('err', `${error.message}. Your message is saved. Open the conversation to continue without resending it.`);
+          const recover = document.createElement('button');
+          recover.type = 'button';
+          recover.textContent = 'Open saved conversation';
+          on(recover, 'click', () => open(error.savedThread));
+          notice.append(recover);
+          announce('Reply failed. Your message is saved.');
+        } else {
+          add('err', id ? `${error.message}. Delivery is unconfirmed. Check the conversation before resending.` : error.message);
+          announce(error.message);
+        }
       }
     } finally {
       if (!signal.aborted) { sending = false; controls(); onGeneration(false); }
     }
   }
-  on($('new-chat'), 'click', () => fresh());
+  on($('new-chat'), 'click', () => { if (discardDraft()) fresh(); });
   on($('character'), 'change', () => { selection.character = $('character').value; controls(); showArtwork(); });
   on($('persona'), 'change', () => { selection.persona = $('persona').value; controls(); });
   on($('composer'), 'submit', event => { event.preventDefault(); send(); });
@@ -225,7 +245,10 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   }
   async function load() { fresh(false); await refreshIdentities(); }
   async function choose(kind, id) {
-    if (binding) fresh(false);
+    if (binding) {
+      if (!discardDraft()) return;
+      fresh(false);
+    }
     selection[kind] = id;
     await refreshIdentities();
   }

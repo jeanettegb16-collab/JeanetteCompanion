@@ -1,7 +1,7 @@
 r"""
 Deterministic tests for M1-A core modules (characters, personas, prompt, threads).
 
-No test framework, no network, no model calls. Run with:
+No network, no model calls. Run with:
     venv\Scripts\python.exe tests\test_core.py
 Exits non-zero if any check fails.
 """
@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sys
+import unittest
 import tempfile
 import threading
 from unittest import mock
@@ -19,21 +20,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from companion.core import characters as C
 from companion.core import personas as P
 from companion.core import prompt as PR
+from companion.core import preparation
+from companion.routers.chat import _new_turns
+from fastapi import HTTPException
 from companion.core import threads as T
 
-FAILURES = []
 
 
-def check(name, fn):
-    try:
-        fn()
-        print(f"  PASS  {name}")
-    except AssertionError as e:
-        FAILURES.append(name)
-        print(f"  FAIL  {name}: {e}")
-    except Exception as e:  # unexpected error = failure
-        FAILURES.append(name)
-        print(f"  ERROR {name}: {e.__class__.__name__}: {e}")
 
 
 def make_card_dir(tmp):
@@ -136,10 +129,18 @@ def _fixture():
     return tmp, card, persona
 
 
+def _prepare(card, persona, base, history=(), draft=(), **generation):
+    snap = {'character': {'id': card.id, 'prompt': {**card.raw, 'name': card.name, 'instruction': card.instruction,
+                                                   'reminder': card.reminder, 'initial_messages': card.raw.get('initial_messages', card.initial_messages)}},
+            'persona': {'id': persona.id, 'prompt': {**persona.raw, 'name': persona.name, 'description': persona.description}},
+            'global': base, 'overrides': {}}
+    return preparation.prepare(snap, list(history), list(draft), None, generation)
+
+
 def test_assembly_order():
     _, card, persona = _fixture()
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
-    msgs = PR.assemble_messages("BASE", card, persona, history, include_initial=False)
+    msgs = _prepare(card, persona, "BASE", history)["payload"]["messages"]
     roles = [m["role"] for m in msgs]
     # one leading system message only (the configured model's template
     # rejects trailing system messages - verified by round-trip)
@@ -151,38 +152,34 @@ def test_assembly_order():
         f"layer order wrong: {sysmsg!r}"
 
 
-def test_assembly_initial_and_memory():
+def test_opening_messages_and_substitution():
     _, card, persona = _fixture()
-    msgs = PR.assemble_messages("BASE", card, persona, [], include_initial=True,
-                                memory_block="MEMORY SLOT TEXT")
-    assert msgs[0]["role"] == "system" and "MEMORY SLOT TEXT" in msgs[0]["content"], \
-        "memory block belongs in the consolidated system message"
-    # memory before reminder inside the system message...
-    assert msgs[0]["content"].index("MEMORY SLOT TEXT") < \
-           msgs[0]["content"].index("Stay in character.")
-    # ...initial messages are separate turns AFTER the system message
-    assert [m["role"] for m in msgs] == ["system", "assistant"]
-    assert msgs[1]["content"] == "*the door creaks open*"
+    card.raw['initial_messages'] = [{'author': 'system', 'content': 'Introduce {{CHAR}}'},
+                                    {'author': 'ai', 'content': '*the door creaks open*'}]
+    draft = [{'role': 'user', 'content': 'Literal {{char}}'}]
+    msgs = _prepare(card, persona, 'BASE', draft=draft)['payload']['messages']
+    assert msgs[0]['content'].index('Introduce Aria') < msgs[0]['content'].index('Stay in character.')
+    assert [m['role'] for m in msgs] == ['system', 'assistant', 'user']
+    assert msgs[1]['content'] == '*the door creaks open*'
+    assert msgs[-1] == draft[0]
 
 
-def test_assembly_history_validation():
+def test_invalid_new_turn_rejected_before_preparation():
+    with unittest.TestCase().assertRaises(HTTPException) as err:
+        _new_turns([{'role': 'dragon', 'content': 'x'}])
+    assert err.exception.status_code == 400
+
+
+def test_budget_keeps_complete_suffix_and_draft():
     _, card, persona = _fixture()
-    try:
-        PR.assemble_messages("B", card, persona, [{"role": "dragon", "content": "x"}])
-        raise SystemExit("expected PromptError")
-    except PR.PromptError:
-        pass
-
-
-def test_fit_to_budget():
-    msgs = [{"role": "system", "content": "s" * 40}]
-    for i in range(20):
-        msgs.append({"role": "user", "content": "x" * 400})  # ~104 tokens each
-    out = PR.fit_to_budget(msgs, 350)
-    assert out[0]["role"] == "system", "system messages are never dropped"
-    assert out[-1] is msgs[-1], "final message must survive"
-    assert PR._approx_tokens(out) <= 350, f"still over budget: {PR._approx_tokens(out)}"
-    assert len(out) < len(msgs), "something must have been dropped"
+    history = [{'role': role, 'content': str(i) * 100} for i in range(5) for role in ('user', 'assistant')]
+    draft = [{'role': 'user', 'content': 'Keep me'}]
+    report = _prepare(card, persona, 'BASE', history, draft, context_limit=500, max_tokens=30)
+    assert report['payload']['messages'][0]['role'] == 'system'
+    assert report['payload']['messages'][-1] == draft[0]
+    assert report['included'] == history[-2:]
+    assert report['excluded'] == history[:-2]
+    assert report['estimated_input'] + report['reserved_output'] <= 500
 
 
 def test_system_prompt_loader():
@@ -418,25 +415,18 @@ def test_orphan_temp_files_ignored():
 
 
 def test_budget_system_only_overrun():
-    # system messages alone exceed the budget: nothing droppable, no crash
-    msgs = [{"role": "system", "content": "s" * 40} for _ in range(3)]
-    out = PR.fit_to_budget(msgs, 10)
-    assert len(out) == 3 and all(m["role"] == "system" for m in out), \
-        "undroppable system-only list must be returned intact"
+    _, card, persona = _fixture()
+    with unittest.TestCase().assertRaisesRegex(ValueError, 'Mandatory prompt'):
+        _prepare(card, persona, 's' * 100, context_limit=64, max_tokens=32)
 
 
 def test_empty_system_and_absent_optionals():
-    _, card, persona = _fixture()
-    bare_card = C.CharacterCard(id="b", name="B", instruction="You are B.")  # no reminder/initial
-    msgs = PR.assemble_messages("", bare_card, persona, [], memory_block=None)
-    assert [m["role"] for m in msgs] == ["system"], f"got {[m['role'] for m in msgs]}"
-    content = msgs[0]["content"]
-    assert "You are B." in content and "Jeanette" in content
-    # whitespace-only system prompt is skipped too (card instruction leads)
-    msgs2 = PR.assemble_messages("   ", bare_card, persona, [{"role": "user", "content": "hi"}])
-    assert [m["role"] for m in msgs2] == ["system", "user"]
-    assert msgs2[0]["content"].startswith("You are B."), \
-        f"whitespace system prompt must be skipped: {msgs2[0]['content'][:40]!r}"
+    _, _, persona = _fixture()
+    card = C.CharacterCard(id='b', name='B', instruction='You are B.')
+    for base in ('', '   '):
+        msgs = _prepare(card, persona, base)['payload']['messages']
+        assert [m['role'] for m in msgs] == ['system']
+        assert msgs[0]['content'].startswith('You are B.') and 'Jeanette' in msgs[0]['content']
 
 
 def test_config_and_thread_path_containment():
@@ -811,43 +801,11 @@ def test_abandoned_temp_never_promoted():
         shutil.rmtree(tmp)
 
 
-def main():
-    print("M1-A core tests")
-    print("-" * 40)
-    check("card discovery (valid + 3 invalid reported)", test_card_discovery)
-    check("card load, name fallback, missing card", test_card_load_and_fallback)
-    check("persona discovery and validation", test_persona_discovery)
-    check("prompt assembly order (reminder last)", test_assembly_order)
-    check("initial messages + memory slot placement", test_assembly_initial_and_memory)
-    check("history validation raises PromptError", test_assembly_history_validation)
-    check("fit_to_budget drops oldest, keeps system+last", test_fit_to_budget)
-    check("system prompt loader finds config file", test_system_prompt_loader)
-    check("thread lifecycle + required metadata", test_thread_lifecycle_and_metadata)
-    check("snapshots survive source edits and deletion", test_thread_snapshot_independence)
-    check("corrupt threads raise and stay untouched", test_corrupt_thread_never_touched)
-    check("config and thread paths stay under their roots", test_config_and_thread_path_containment)
-    check("media path containment (traversal/abs/symlink)", test_media_path_containment)
-    check("create_thread rejects duplicate id", test_create_thread_collision_rejected)
-    check("invalid thread ids rejected", test_invalid_thread_ids)
-    check("missing thread raises", test_missing_thread)
-    check("invalid messages rejected before write", test_invalid_message_rejected_before_write)
-    check("orphan temp files ignored by listing", test_orphan_temp_files_ignored)
-    check("budget overrun with system-only messages", test_budget_system_only_overrun)
-    check("empty system prompt, absent optionals", test_empty_system_and_absent_optionals)
-    check("concurrent appends are serialized (no lost writes)", test_concurrent_appends_are_serialized)
-    check("concurrent duplicate create rejected", test_concurrent_duplicate_create_is_rejected)
-    check("alias roots share one gate, appends never lost", test_alias_roots_share_one_gate_and_never_lose_appends)
-    check("legacy CRLF + unicode separators parsed", test_legacy_crlf_and_unicode_separators)
-    check("malformed JSONL reported without changing bytes", test_malformed_jsonl_is_reported_without_salvaging_it)
-    check("interrupted lock acquisition releases registry claim", test_interrupted_lock_acquisition_releases_registry_claim)
-    check("write failure keeps prior bytes, cleans own temp, permits retry", test_write_failure_keeps_prior_bytes_and_cleans_own_temp)
-    check("abandoned temp never promoted", test_abandoned_temp_never_promoted)
-    print("-" * 40)
-    if FAILURES:
-        print(f"{len(FAILURES)} FAILED: {FAILURES}")
-        sys.exit(1)
-    print("ALL PASS")
+def load_tests(loader, suite, pattern):
+    suite.addTests(unittest.FunctionTestCase(fn) for name, fn in sorted(globals().items())
+                   if name.startswith('test_') and callable(fn))
+    return suite
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

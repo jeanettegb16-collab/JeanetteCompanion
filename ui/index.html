@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/css/seraphis.css">
   <link rel="stylesheet" href="/css/seraphis-reference.css">
   <link rel="stylesheet" href="/css/studio.css">
+  <link rel="stylesheet" href="/css/local-inference.css">
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
@@ -47,7 +48,7 @@
       <form id="composer" class="composer">
         <label for="draft" class="section-label">&gt; Input buffer</label>
         <div class="compose-row"><textarea id="draft" rows="2" placeholder="Write a message…"></textarea><button type="submit" class="primary" id="send">Send ↵</button></div>
-        <div class="composer-hint"><span>Enter: send · Shift+Enter: new line</span><button type="button" id="jump" hidden>↓ Latest</button></div>
+        <div class="composer-hint"><button type="button" id="inspect-chat">Inspect / configure</button><span>Enter: send · Shift+Enter: new line</span><button type="button" id="jump" hidden>↓ Latest</button></div>
       </form>
       <p id="announcement" class="sr-only" role="status"></p>
     </main>
@@ -77,6 +78,7 @@
       <p id="provider-status" role="status"></p>
     </form>
   </main>
+  <main id="local-inference" class="inference-workspace" hidden aria-labelledby="local-inference-title"></main>
   <main id="character-studio" class="inference-workspace" hidden></main>
   <main id="persona-studio" class="inference-workspace" hidden></main>
   <main id="system-prompt" class="inference-workspace" hidden></main>
@@ -94,5 +96,6 @@
     </form>
   </section>
   <footer class="statusbar" aria-label="Application status"><span id="health">Backend: checking</span><span id="provider-indicator">Provider: not verified</span><span id="model-indicator">Model: —</span><span id="generation-indicator">Idle</span><span id="pref-status" role="status" hidden></span><span id="version">COMPANION</span></footer>
+<dialog id="inspector" aria-labelledby="inspector-title"><h2 id="inspector-title">Conversation console</h2><button id="close-inspector">Close</button><div id="inspector-body" class="fields"></div></dialog>
 </body>
 </html>

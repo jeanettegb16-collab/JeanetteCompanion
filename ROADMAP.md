@@ -8,7 +8,8 @@
 | M0-B | Server + Inference: FastAPI, inference client, context test | **Done (context test pending)** | server + client done; incremental context test still open |
 | M1 | Character & Basic Conversation | **Done** | M1-A core + M1-B routers + M1-C batch 1 (settings editing); 2026-12-04 |
 | M1.2 | Companion Interface, Customization and Character Studio | In progress | See [batch plan and persistence contracts](docs/M1.2.md). |
-| M2 | Memory System | Pending | |
+| Local Inference | Managed local engines | Experimental | [Lifecycle, NInfer preflight and protection](docs/LOCAL-INFERENCE.md). |
+| M2 | Memory System | Pending | Transcripts exist, not cross-conversation retrieval. |
 | M3 | Voice (STT + TTS) | Pending | |
 | M4 | Browser & Tools | Pending | |
 | M5 | Autonomy (Scheduler) | Pending | |
@@ -17,7 +18,7 @@
 
 ## M1.2 review gates
 
-Batch 2 (Native Studios and global prompt editor) is implemented and ready for review. See [Batch 2 verification](docs/review/batch2/README.md). Batch 3 is not started.
+Batches 1?3 are implemented. See [Batch 2 verification](docs/review/batch2/README.md), the [Batch 3 contract](docs/BATCH3-CONTRACT.md) and [verification](docs/review/batch3/README.md). Batch 4, Batch 5 and M2 have not started.
 
 Completed shell baseline ? **1 Visual and identity foundation** ? 2 Native Studios and global prompt editor ? 3 Prompt continuity and V2 interoperability ? 4 Conversation workflows ? 5 Customization and hardening ? independent read-only audit. Do not start the next batch or M2 automatically. [Architecture](docs/ARCHITECTURE.md) ? [Batch 1 review](docs/review/batch1/README.md).
 

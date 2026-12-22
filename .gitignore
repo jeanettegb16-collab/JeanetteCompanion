@@ -43,3 +43,20 @@ models/*
 
 # Server test logs
 data/*.log
+data/local-inference/
+.aider*
+
+# Local libraries, except the shipped defaults
+/config/characters/*
+!/config/characters/companion.yaml
+/config/personas/*
+!/config/personas/default.yaml
+/data/preferences.json
+*.ninfer
+/docs/review/**/*.png
+/docs/review/**/*.jpg
+/docs/review/**/*.jpeg
+/docs/review/**/*.webp
+node_modules/
+.venv/
+.pytest_cache/

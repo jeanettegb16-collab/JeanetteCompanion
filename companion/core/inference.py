@@ -195,8 +195,6 @@ class InferenceClient:
         temperature: float = 0.7,
         *, timeout: int = 300,
     ) -> dict:
-        if not self.key_available and not self._configured:
-            self.load_key()
         payload = {
             "messages": messages,
             "max_tokens": max_tokens,
@@ -205,6 +203,11 @@ class InferenceClient:
         if model:
             payload["model"] = model
 
+        return self.send_payload(payload, timeout=timeout)
+
+    def send_payload(self, payload, *, timeout=300):
+        if not self.key_available and not self._configured:
+            self.load_key()
         r = self._request("POST", "chat/completions", timeout, json=payload)
         if r.status_code == 401 and not self._configured:
             # Legacy Studio key may have rotated. Re-resolve for the same URL.
