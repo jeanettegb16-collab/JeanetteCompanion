@@ -46,22 +46,22 @@ def create_local_inference_router(config, manager):
     @router.post('/load', status_code=202)
     def load(options: Options):
         run(manager.start, options)
-        return manager.status(refresh=False)
+        return manager.status()
 
     @router.post('/plan', status_code=202)
     def plan(options: Options):
         run(manager.start, options, plan=True)
-        return manager.status(refresh=False)
+        return manager.status()
 
     @router.post('/restart', status_code=202)
     def restart():
         run(manager.restart)
-        return manager.status(refresh=False)
+        return manager.status()
 
     @router.post('/unload')
     def stop():
         run(manager.stop)
-        return manager.status(refresh=False)
+        return manager.status()
 
     @router.post('/cancel')
     def cancel(planner_pid: int | None = None):

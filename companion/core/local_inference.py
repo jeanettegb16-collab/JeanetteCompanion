@@ -315,19 +315,15 @@ class LocalInference:
                 self._fit_cache = (mtime, '--fit-target' in help_text) if help_text else None
             return self._fit_cache is not None and self._fit_cache[1]
 
-    def _poll(self):
-        if self.child is not None and self.state == 'loading' and self.child.poll() is None:
-            try:
-                models = self._request('/models')['data']
-                if self.model_id in [m['id'] for m in models]:
-                    self.state = 'ready'
-            except (httpx.HTTPError, KeyError, ValueError, TypeError):
-                pass
+    def _model_ready(self, expected):
+        try:
+            entries = self._request('/models')['data']
+            return any(isinstance(entry, dict) and entry.get('id') == expected for entry in entries)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+            return False
 
-    def status(self, *, refresh=True):
+    def status(self):
         with self.guard:
-            if refresh:
-                self._poll()
             return dict(state=self.state, endpoint=self.base if self.state == 'ready' else '',
                         model_id=self.model_id, detail=self.detail, pid=self.child.pid if self.child else None,
                         memory_warning=self.memory_warning, can_restart=self.options is not None,
@@ -413,6 +409,9 @@ class LocalInference:
                 child = self.child
                 if self.watch is not watch or child is None:
                     return
+                expected = self.model_id if self.state == 'loading' and child.poll() is None else None
+            # Probe outside the guard so cancellation is not blocked by HTTP.
+            ready = expected is not None and self._model_ready(expected)
             try:
                 free = memory_free(telemetry())
             except (OSError, ValueError):
@@ -423,6 +422,8 @@ class LocalInference:
                 try:
                     code = child.poll()
                     planning = self.state in ('planning', 'preflight')
+                    if ready and code is None and self.state == 'loading':
+                        self.state = 'ready'
                     if code is not None:
                         if not planning or code != 0:
                             raise ValueError(f'Engine exited with code {code}. See engine log.')

@@ -34,11 +34,12 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   const personaId = () => binding ? binding.persona_id : $('persona').value;
   const validBinding = () => !binding || Boolean(binding.active_binding);
   const requestBody = turn => ({character_id:cardId(), persona_id:personaId() || null, thread_id:binding?.thread_id || null, messages:[turn]});
-  const panel = inspector(request,signal,()=>({binding,cards,personas,hasSavedTurns,body:()=>requestBody({role:'user',content:$('draft').value.trim()})}),async id=>{ const draft=$('draft').value; await open(id); if(binding?.thread_id===id) $('draft').value=draft; });
+  const panel = inspector(request,signal,()=>({binding,cards,personas,hasSavedTurns,body:()=>requestBody({role:'user',content:$('draft').value.trim()})}),open);
   on($('draft'),'input',()=>panel.invalidate());
   const presentation = snap => snap && ({character_id:snap.character.id, persona_id:snap.persona.id,character_snapshot:snap.character.presentation,persona_snapshot:snap.persona.presentation,artwork:{version:1,...snap.character.art,...snap.persona.art}});
   function controls() {
     $('inspect-chat').disabled = !cardId() || loading || sending;
+    $('draft').readOnly = loading;
     $('send').disabled = !ready || loading || sending || !validBinding();
     $('character').disabled = $('persona').disabled = Boolean(binding) || loading || sending || !ready;
     $('thread-label').textContent = binding?.thread_id ?? (loading ? 'OPENING…' : 'NEW SESSION');
@@ -129,7 +130,10 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
       if (!signal.aborted && serial === listRevision) { threads = result.threads; list(); }
     } catch (error) { if (!signal.aborted && serial === listRevision) announce(`Library: ${error.message}`); }
   }
+  const discardDraft = () => !$('draft').value.trim() || window.confirm('Discard unsent message?');
   async function open(id) {
+    const switching = id !== binding?.thread_id;
+    if (switching && !discardDraft()) return;
     closeDrawer();
     threadRead?.abort();
     const view = ++revision, controller = threadRead = new AbortController();
@@ -138,7 +142,7 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
       const result = await request(`/api/threads/${encodeURIComponent(id)}`, {signal: controller.signal});
       if (!same(view)) return;
       panel.reset(); hasSavedTurns = result.messages.length > 0; binding = {...result.meta, ...presentation(result.meta.binding_revisions?.[result.meta.active_binding])}; history = [];
-      $('draft').value = '';
+      if (switching) $('draft').value = '';
       const fragment = document.createDocumentFragment();
       for (const m of result.messages) fragment.append(line(m.role === 'user' ? 'user' : 'bot', m.content,
         m.role === 'user' ? 'You' : 'Assistant', m.ts, presentation(result.meta.binding_revisions?.[m.binding_ref]) || result.meta));
@@ -184,19 +188,32 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
         add('bot', content, speaker, id ? result.saved_at[1] : undefined);
         if (!id) history.push(turn, {role: 'assistant', content});
         announce('Response received');
-      } else { add('err', 'Provider returned no usable response.'); announce('No usable response'); }
+      } else {
+        add('err', id ? 'Your message is saved, but the provider returned no usable reply. Continue without resending it.' : 'Provider returned no usable response.');
+        announce('No usable response');
+      }
     } catch (error) {
       if (signal.aborted) return;
       if (id) refreshThreads();
       if (same(view)) {
-        add('err', id ? `${error.message}. The user turn may already be saved; reopen the conversation before retrying.` : error.message);
-        announce(error.message);
+        if (id && error.savedThread) {
+          const notice = add('err', `${error.message}. Your message is saved. Open the conversation to continue without resending it.`);
+          const recover = document.createElement('button');
+          recover.type = 'button';
+          recover.textContent = 'Open saved conversation';
+          on(recover, 'click', () => open(error.savedThread));
+          notice.append(recover);
+          announce('Reply failed. Your message is saved.');
+        } else {
+          add('err', id ? `${error.message}. Delivery is unconfirmed. Check the conversation before resending.` : error.message);
+          announce(error.message);
+        }
       }
     } finally {
       if (!signal.aborted) { sending = false; controls(); onGeneration(false); }
     }
   }
-  on($('new-chat'), 'click', () => fresh());
+  on($('new-chat'), 'click', () => { if (discardDraft()) fresh(); });
   on($('character'), 'change', () => { selection.character = $('character').value; controls(); showArtwork(); });
   on($('persona'), 'change', () => { selection.persona = $('persona').value; controls(); });
   on($('composer'), 'submit', event => { event.preventDefault(); send(); });
@@ -228,7 +245,10 @@ export function createChat(request, signal, {closeDrawer, onGeneration, onReply,
   }
   async function load() { fresh(false); await refreshIdentities(); }
   async function choose(kind, id) {
-    if (binding) fresh(false);
+    if (binding) {
+      if (!discardDraft()) return;
+      fresh(false);
+    }
     selection[kind] = id;
     await refreshIdentities();
   }

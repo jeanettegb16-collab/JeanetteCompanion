@@ -33,6 +33,40 @@ class LocalInferenceTests(unittest.TestCase):
         self.addCleanup(telemetry.stop)
         self.addCleanup(self.manager.stop)
 
+    def test_watchdog_detects_ready_engine_without_status_poll(self):
+        child = self.manager.child = Mock()
+        child.poll.return_value = None
+        watch = self.manager.watch = Mock()
+        watch.wait.side_effect = [False, True]
+        self.manager.state = 'loading'
+        self.manager.model_id = 'fixture-model'
+        self.manager.started = 0
+        with patch.object(self.manager, '_request', return_value={'data': [{'id': 'fixture-model'}]}) as probe:
+            with patch('companion.core.local_inference.time.monotonic', return_value=601):
+                self.manager._monitor(watch, {'RAM': 4096}, [], {})
+        self.assertEqual(self.manager.state, 'ready')
+        child.terminate.assert_not_called()
+        probe.assert_called_once_with('/models')
+
+    def test_watchdog_discards_readiness_from_replaced_child(self):
+        self.manager.child = Mock()
+        self.manager.child.poll.return_value = None
+        watch = self.manager.watch = Mock()
+        watch.wait.return_value = False
+        self.manager.state, self.manager.model_id = 'loading', 'fixture'
+        replacement = Mock()
+        replacement.poll.return_value = 0
+
+        def replaced(_path):
+            self.manager.watch = Mock()
+            self.manager.child = replacement
+            return {'data': [{'id': 'fixture'}]}
+
+        with patch.object(self.manager, '_request', side_effect=replaced):
+            self.manager._monitor(watch, {'RAM': 4096}, [], {})
+        self.assertEqual(self.manager.status()['state'], 'loading')
+        replacement.terminate.assert_not_called()
+
     def test_ninfer_pairs_kv_headroom_with_auto_capacity(self):
         argv = NInfer.args(self.model, self.options, 8080, 2048)
         self.assertEqual(argv[argv.index('--kv-capacity') + 1], 'auto')

@@ -196,6 +196,11 @@ def create_chat_router(config: dict, client, cards_dir=None,
         # use - the existing one, or a freshly allocated one so that a new
         # conversation is locked from the very first byte it writes.
         thread_id = req.thread_id or T.new_thread_id()
+        saved_at = []
+
+        def recovery_headers():
+            return {'X-Companion-Saved-Thread': thread_id} if saved_at else None
+
         try:
             with T.thread_mutating(thread_id, threads_dir, blocking=False):
                 if req.thread_id:
@@ -229,7 +234,6 @@ def create_chat_router(config: dict, client, cards_dir=None,
                     thread = T.create_thread(card, persona, model=req.model, threads_dir=threads_dir, thread_id=thread_id, snapshot=snap)
 
                 # persist the new turns BEFORE inference (crash safety)
-                saved_at = []
                 for turn in turns:
                     saved = T.append_message(thread_id, turn["role"], turn["content"],
                                              model=req.model, threads_dir=threads_dir)
@@ -241,7 +245,7 @@ def create_chat_router(config: dict, client, cards_dir=None,
                     else:
                         result = transport.chat(**report['payload'])
                 except InferenceError as e:
-                    raise HTTPException(status_code=502, detail=str(e)) from e
+                    raise HTTPException(status_code=502, detail=str(e), headers=recovery_headers()) from e
 
                 # Persist the assistant reply. A non-standard shape has
                 # nothing to save; a FAILED save is an error, never a
@@ -267,7 +271,7 @@ def create_chat_router(config: dict, client, cards_dir=None,
             raise HTTPException(400, str(e)) from None
         except T.ThreadError as e:
             # one place maps every core failure to its status code
-            raise HTTPException(status_code=thread_error_status(e), detail=str(e)) from e
+            raise HTTPException(status_code=thread_error_status(e), detail=str(e), headers=recovery_headers()) from e
 
         meta = saved.meta
         binding = {**B.presentation(snap), 'thread_id': thread_id, 'model': meta.get('model'), 'active_binding': meta['active_binding'], 'overrides':snap['overrides'], 'binding_status':meta.get('binding_status','captured')}

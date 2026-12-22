@@ -420,6 +420,24 @@ def test_chat_duplicate_new_thread_id_concurrent():
         shutil.rmtree(tmp)
 
 
+def test_chat_provider_failure_identifies_saved_thread():
+    from companion.core.inference import InferenceError
+    with tempfile.TemporaryDirectory() as tmp:
+        c, _, fake = make_app(tmp)
+        body = {"character_id": "aria", "messages": [{"role": "user", "content": "Already saved"}]}
+        with mock.patch.object(fake, "chat", side_effect=InferenceError("provider unavailable")):
+            r = c.post("/api/chat", headers=H, json=body)
+        assert r.status_code == 502
+        assert r.json()["detail"] == "provider unavailable"
+        thread = c.get("/api/threads/" + r.headers["X-Companion-Saved-Thread"], headers=H)
+        assert [(m["role"], m["content"]) for m in thread.json()["messages"]] == [("user", "Already saved")]
+        invalid = c.post("/api/chat", headers=H, json={**body, "character_id": "missing"})
+        assert invalid.status_code == 404 and "X-Companion-Saved-Thread" not in invalid.headers
+        with mock.patch.object(fake, "chat", side_effect=InferenceError("provider unavailable")):
+            raw = c.post("/api/chat", headers=H, json={"messages": body["messages"]})
+        assert raw.status_code == 502 and "X-Companion-Saved-Thread" not in raw.headers
+
+
 def test_chat_assistant_write_failure_returns_500():
     """Batch 2: a failed assistant save is a 500 and the user turn survives."""
     from companion.core import threads as T
@@ -442,6 +460,7 @@ def test_chat_assistant_write_failure_returns_500():
         # the user turn was persisted BEFORE inference: it must still be there
         listing = c.get("/api/threads", headers=H).json()["threads"]
         assert len(listing) == 1, listing
+        assert r.headers["X-Companion-Saved-Thread"] == listing[0]["thread_id"]
         assert listing[0]["ok"] is True and listing[0]["message_count"] == 1, listing[0]
         t = T.get_thread(listing[0]["thread_id"], tdir)
         assert [m["content"] for m in t.messages] == ["guardame esto"], t.messages

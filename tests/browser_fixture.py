@@ -9,7 +9,7 @@ from threading import Thread
 from unittest.mock import patch
 import zlib
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 import uvicorn
 import yaml
 
@@ -99,6 +99,8 @@ def serve(root, listener):
 
     @outer.post('/v1/chat/completions')
     def completions(body: dict):
+        if body['messages'][-1]['content'] == 'Trigger a fixture provider failure':
+            raise HTTPException(503, 'Fixture provider unavailable')
         return {'model': body.get('model') or 'fixture-model', 'choices': [{'message': {'role': 'assistant',
                 'content': 'Fixture reply: *signal acknowledged*. <img src="https://invalid.example/tracker">'}}]}
 

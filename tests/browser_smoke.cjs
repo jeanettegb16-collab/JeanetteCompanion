@@ -186,6 +186,22 @@ async function run() {
     assert.equal(await hit(page, 'split-right').getAttribute('aria-valuenow'), right);
 
     await long().click(); await check(page, () => document.querySelector('#thread-label').textContent === 'fixture-long');
+    await hit(page, 'draft').fill('Keep this unsent draft');
+    for (const target of [short(), hit(page, 'new-chat')]) {
+      let confirmation;
+      page.once('dialog', async dialog => { confirmation = dialog.message(); await dialog.dismiss(); });
+      await target.click();
+      assert.equal(confirmation, 'Discard unsent message?');
+      assert.equal(await hit(page, 'draft').inputValue(), 'Keep this unsent draft');
+      assert.equal(await hit(page, 'thread-label').textContent(), 'fixture-long');
+    }
+    await long().click();
+    await check(page, () => document.querySelector('#announcement').textContent.startsWith('Opened conversation'));
+    assert.equal(await hit(page, 'draft').inputValue(), 'Keep this unsent draft');
+    page.once('dialog', dialog => dialog.accept());
+    await short().click();
+    await check(page, () => document.querySelector('#thread-label').textContent === 'fixture-short');
+    assert.equal(await hit(page, 'draft').inputValue(), '');
     // Exercise a pre-artwork response even though the matching live library is illustrated.
     await page.route('**/api/threads/fixture-long', async route => {
       const response = await route.fetch(), body = await response.json();
@@ -236,6 +252,20 @@ async function run() {
     await page.unroute('**/api/chat');
     await hit(page, 'new-chat').click();
     await hit(page, 'character').selectOption('aurora');
+    const failureText = 'Trigger a fixture provider failure';
+    await hit(page, 'draft').fill(failureText);
+    await hit(page, 'draft').press('Enter');
+    const recover = page.getByRole('button', {name: 'Open saved conversation'});
+    await recover.click();
+    await check(page, () => document.querySelector('#announcement').textContent === 'Opened conversation with 1 messages');
+    assert.equal(await page.locator('#messages .user').count(), 1);
+    assert.equal(await page.locator('#messages .bot').count(), 0);
+    assert.match(await page.locator('#messages .user').textContent(), /Trigger a fixture provider failure/);
+    await hit(page, 'draft').fill('Continue without resending');
+    await hit(page, 'draft').press('Enter');
+    await page.locator('#messages .bot').waitFor();
+    assert.equal(await page.locator('#messages .user').count(), 2);
+    await hit(page, 'new-chat').click();
     await hit(page, 'draft').fill('Open a bound conversation'); await hit(page, 'draft').press('Enter');
     await check(page, () => document.querySelectorAll('.avatar img').length === 2 && [...document.querySelectorAll('.avatar img')].every(i => i.naturalWidth));
     assert.equal(await page.locator('.user h2').last().evaluate(el => el.firstChild.textContent), 'Operator');
@@ -345,6 +375,7 @@ async function run() {
     await page.getByText('Generation & prompt overrides',{exact:true}).click();
     await hit(page,'inspector').getByLabel('top p',{exact:true}).fill('0.9');
     await capture(page,'16-generation-controls'); await hit(page,'close-inspector').click();
+    await hit(page,'draft').fill(''); // Inspection above intentionally used an unsent draft.
     await hit(page, 'edit-character').click();
     await cs.getByRole('heading', {name: 'Edit character'}).waitFor();
     await cs.getByText('Artwork and framing', {exact: true}).click();
